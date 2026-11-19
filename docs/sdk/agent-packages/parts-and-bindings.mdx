@@ -29,7 +29,7 @@ A `FabricConfig` has no field for a plugin, a hook or an agent the model may cal
 | --- | --- |
 | `nemo_fabric.plugins.v1` | `{"paths": [...]}`: the verified folder of each plugin. |
 | `nemo_fabric.hooks.v1` | `{"entries": [{"path": ..., "format": ...}]}`: the verified folder of each hook, and the format of its handlers. The format is the `$schema` text of the hook's `hooks.json`. |
-| `nemo_fabric.agents.v1` | One entry for each called agent, by the name the agent lists it under: `description`, `instructions`, and where the adapter takes them `max_turns` and `skills.paths`. |
+| `nemo_fabric.agents.v1` | One entry for each called agent, by the name the agent lists it under: `description`, `instructions`, and where the adapter takes them `max_turns`, `tools`, `skills.paths`, and `plugins.paths`. The model a called agent names is not in the entry: the harness runs the agent on the model the config configures, and the load report says `skipped` for it. |
 
 The following example loads a video producer that has a plugin, a hook and a reviewer it may call, on an adapter that takes all three:
 

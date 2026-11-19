@@ -1869,7 +1869,14 @@ impl<'a> Mapper<'a> {
                 members.insert(member.to_string(), text.clone());
             }
         }
-        offer(self, &members)?;
+        offer(self, &members).map_err(|(gap, reason)| {
+            (
+                gap,
+                format!(
+                    "the harness cannot run a called agent as a subagent of its own, and NeMo Fabric runs none: {reason}"
+                ),
+            )
+        })?;
         let mut entry = CalledEntry::default();
         if let Some((applies, allowed_by)) = self.called_turn_limit(called) {
             let mut with = members.clone();
@@ -1888,34 +1895,67 @@ impl<'a> Mapper<'a> {
                 kept,
             });
         }
-        let mut folders = Vec::new();
-        let skills = called.filled.get("skills").and_then(Value::as_object);
-        for (skill, reference) in skills.into_iter().flatten() {
-            let (part, left_out) = self.called_lookup(called, PartField::Skills, skill);
-            let folder = Self::carried(part, left_out, reference)
-                .and_then(|(part, path)| folder_text(part, &path, "skill"));
-            let kept = folder.and_then(|folder| {
-                let mut with = members.clone();
-                folders.push(Value::String(folder));
-                with.insert(
-                    "skills".to_string(),
-                    serde_json::json!({"paths": folders.clone()}),
-                );
-                match offer(self, &with) {
-                    Ok(()) => {
-                        members = with;
-                        Ok(format!(
-                            "{AGENTS_KEY}.{name}.skills.paths.{}",
-                            folders.len() - 1
-                        ))
+        // Each skill and each plugin is a verified folder the entry lists by
+        // path, one at a time, and the entry keeps the ones its schema takes.
+        for (member, field, kind) in [
+            ("skills", PartField::Skills, "skill"),
+            ("plugins", PartField::Plugins, "plugin"),
+        ] {
+            let mut folders = Vec::new();
+            let held = called.filled.get(member).and_then(Value::as_object);
+            for (key, reference) in held.into_iter().flatten() {
+                let (part, left_out) = self.called_lookup(called, field, key);
+                let folder = Self::carried(part, left_out, reference)
+                    .and_then(|(part, path)| folder_text(part, &path, kind));
+                let kept = folder.and_then(|folder| {
+                    let mut with = members.clone();
+                    folders.push(Value::String(folder));
+                    with.insert(
+                        member.to_string(),
+                        serde_json::json!({"paths": folders.clone()}),
+                    );
+                    match offer(self, &with) {
+                        Ok(()) => {
+                            members = with;
+                            Ok(format!(
+                                "{AGENTS_KEY}.{name}.{member}.paths.{}",
+                                folders.len() - 1
+                            ))
+                        }
+                        Err(refused) => {
+                            folders.pop();
+                            Err(refused)
+                        }
                     }
-                    Err(refused) => {
-                        folders.pop();
-                        Err(refused)
-                    }
+                });
+                match field {
+                    PartField::Skills => entry.skills.insert(key.clone(), kept),
+                    _ => entry.plugins.insert(key.clone(), kept),
+                };
+            }
+        }
+        // The built-in tools the agent lists. A tool of another kind has no
+        // place in the entry.
+        let mut listed = Vec::new();
+        let tools = called.filled.get("tools").and_then(Value::as_array);
+        for tool in tools.into_iter().flatten() {
+            let Some(builtin) = tool.get("builtin").and_then(Value::as_str) else {
+                continue;
+            };
+            let mut with = members.clone();
+            listed.push(Value::String(builtin.to_string()));
+            with.insert("tools".to_string(), Value::Array(listed.clone()));
+            let kept = match offer(self, &with) {
+                Ok(()) => {
+                    members = with;
+                    Ok(format!("{AGENTS_KEY}.{name}.tools.{}", listed.len() - 1))
                 }
-            });
-            entry.skills.insert(skill.clone(), kept);
+                Err(refused) => {
+                    listed.pop();
+                    Err(refused)
+                }
+            };
+            entry.tools.insert(builtin.to_string(), kept);
         }
         Ok(entry)
     }
@@ -2082,7 +2122,12 @@ impl<'a> Mapper<'a> {
         for (name, tail) in settings {
             let mut item = below.item(DeclaredKind::ModelSetting, "model", name, &tail);
             item.required = false;
-            let item = self.not_applied(item, below.run_by);
+            let item = match (below.run_by, name) {
+                (RunBy::Harness(_), "source") if self.evaluate => item.skipped(
+                    "the harness runs this agent on the model the config configures for the run, and the entry names none",
+                ),
+                _ => self.not_applied(item, below.run_by),
+            };
             self.items.push(item);
         }
     }
@@ -2126,6 +2171,9 @@ impl<'a> Mapper<'a> {
                 (RunBy::Harness(entry), "skills", skill) => {
                     entry.skills.get(skill).map(|kept| (kept, None))
                 }
+                (RunBy::Harness(entry), "plugins", plugin) => {
+                    entry.plugins.get(plugin).map(|kept| (kept, None))
+                }
                 _ => None,
             };
             let item = match offered {
@@ -2166,7 +2214,14 @@ impl<'a> Mapper<'a> {
             );
             item.reason = text("description");
             item.connector = text("connector");
-            let item = self.not_applied(item, below.run_by);
+            let item = match (below.run_by, text("builtin")) {
+                (RunBy::Harness(entry), Some(builtin)) => match entry.tools.get(&builtin) {
+                    Some(Ok(path)) => item.mapped(vec![path.clone()]),
+                    Some(Err((gap, reason))) => item.not_mapped(*gap, reason.clone()),
+                    None => self.not_applied(item, below.run_by),
+                },
+                _ => self.not_applied(item, below.run_by),
+            };
             self.items.push(item);
         }
     }
@@ -2370,6 +2425,11 @@ struct CalledEntry {
     /// Each skill of the agent, by the skill's key: the config path its
     /// folder has, or why the entry does not carry it.
     skills: BTreeMap<String, Offered>,
+    /// Each plugin of the agent, by the plugin's key, as for skills.
+    plugins: BTreeMap<String, Offered>,
+    /// Each built-in tool of the agent, by name: where the entry lists it, or
+    /// why the entry does not carry it.
+    tools: BTreeMap<String, Offered>,
 }
 
 /// The config path of one member offered for a called agent's entry, or why
@@ -2387,6 +2447,16 @@ impl CalledEntry {
             0 => {}
             1 => carried.push_str(", 1 skill folder"),
             folders => carried.push_str(&format!(", {folders} skill folders")),
+        }
+        match self.plugins.values().filter(|kept| kept.is_ok()).count() {
+            0 => {}
+            1 => carried.push_str(", 1 plugin folder"),
+            folders => carried.push_str(&format!(", {folders} plugin folders")),
+        }
+        match self.tools.values().filter(|kept| kept.is_ok()).count() {
+            0 => {}
+            1 => carried.push_str(", 1 tool"),
+            tools => carried.push_str(&format!(", {tools} tools")),
         }
         format!(
             "handed to the adapter with {carried}. The document was checked against the lock. Everything else it declares follows, each thing on a line of its own"
@@ -4113,6 +4183,7 @@ mod tests {
         for member in optional {
             members[*member] = match *member {
                 "max_turns" => json!({"type": "integer", "minimum": 1}),
+                "tools" => json!({"type": "array", "items": {"type": "string", "minLength": 1}}),
                 _ => paths_schema(),
             };
         }
@@ -4167,13 +4238,19 @@ mod tests {
                     "instructions": "Write captions from the transcript you are given.",
                     "model": {"source": "ollama::llama3.2:3b"},
                     "limits": {"max_turns": 10, "max_total_tokens": 100000},
-                    "skills": {"captions": {"source": "./skills/captions"}}
+                    "skills": {"captions": {"source": "./skills/captions"}},
+                    "plugins": {"frames": {"source": "./plugins/frames"}},
+                    "tools": [{"builtin": "read_file"}, {"builtin": "grep"}]
                 }),
             ),
         );
         package.write(
             "agents/captioner/skills/captions/SKILL.md",
             "---\nname: captions\n---\nKeep each caption to two lines.\n",
+        );
+        package.write(
+            "agents/captioner/plugins/frames/plugin.json",
+            r#"{"name": "frames"}"#,
         );
         package.write_lock(
             "",
@@ -4195,7 +4272,16 @@ mod tests {
                     "agent",
                     "agents/captioner/agent.json",
                     "./agents/captioner/agent.json",
-                    &["$/agents/captioner/skills/captions"],
+                    &[
+                        "$/agents/captioner/plugins/frames",
+                        "$/agents/captioner/skills/captions",
+                    ],
+                ),
+                package.folder_entry(
+                    "$/agents/captioner/plugins/frames",
+                    "plugin",
+                    "agents/captioner/plugins/frames",
+                    "./agents/captioner/plugins/frames",
                 ),
                 package.folder_entry(
                     "$/agents/captioner/skills/captions",
@@ -4556,10 +4642,105 @@ mod tests {
             assert_eq!(tokens.status, DeclaredStatus::NotMapped);
             assert_eq!(tokens.gap, Some(MappingGap::NoFabricField));
             assert!(!tokens.required);
+            // The harness runs the agent on the model the run is configured
+            // with. The line says so, and does not stop a load.
             let model = item(&mapped, "agent:/agents/captioner/model/source");
-            assert_eq!(model.status, DeclaredStatus::NotMapped);
+            assert_eq!(model.status, DeclaredStatus::Skipped);
             assert!(!model.required);
         }
+    }
+
+    #[test]
+    fn a_called_agents_tools_plugins_and_skills_go_to_a_harness_that_takes_them() {
+        let (_package, reading) = video_producer("called-parts", &hooks_json(HOOK_FORMAT));
+        let frames = folder(&reading, "$/agents/captioner/plugins/frames");
+        let captions = folder(&reading, "$/agents/captioner/skills/captions");
+
+        let mapped = map_with(
+            &reading,
+            video_producer_config(json!({})),
+            &declaring(agents_schema(&["max_turns", "skills", "plugins", "tools"])),
+            &AgentPackageOptions::default(),
+        );
+
+        // The reviewer states none of them, so its entry carries none.
+        assert_eq!(
+            mapped.config.extensions[AGENTS_KEY]["captioner"],
+            json!({
+                "description": "Writes captions for a finished video.",
+                "instructions": "Write captions from the transcript you are given.",
+                "max_turns": 10,
+                "skills": {"paths": [captions]},
+                "plugins": {"paths": [frames]},
+                "tools": ["read_file", "grep"]
+            })
+        );
+        assert!(
+            mapped.config.extensions[AGENTS_KEY]["reviewer"]
+                .get("tools")
+                .is_none()
+        );
+        for (id, to) in [
+            (
+                "agent:/agents/captioner/plugins/frames",
+                "nemo_fabric.agents.v1.captioner.plugins.paths.0",
+            ),
+            (
+                "agent:/agents/captioner/tools/0",
+                "nemo_fabric.agents.v1.captioner.tools.0",
+            ),
+            (
+                "agent:/agents/captioner/tools/1",
+                "nemo_fabric.agents.v1.captioner.tools.1",
+            ),
+        ] {
+            let line = item(&mapped, id);
+            assert_eq!(line.status, DeclaredStatus::Mapped, "{id}");
+            assert_eq!(line.mapped_to, vec![to.to_string()], "{id}");
+        }
+        let agent = item(&mapped, "agent:/agents/captioner");
+        let detail = agent.detail.as_deref().expect("a detail");
+        assert!(detail.contains("1 plugin folder, 2 tools"), "{detail}");
+
+        // A harness whose entry takes neither says so on a line of its own.
+        let mapped = map_with(
+            &reading,
+            video_producer_config(json!({})),
+            &declaring(agents_schema(&["max_turns", "skills"])),
+            &AgentPackageOptions::default(),
+        );
+        for id in [
+            "agent:/agents/captioner/plugins/frames",
+            "agent:/agents/captioner/tools/0",
+        ] {
+            let line = item(&mapped, id);
+            assert_eq!(line.status, DeclaredStatus::NotMapped, "{id}");
+            assert_eq!(line.gap, Some(MappingGap::AdapterDoesNotAccept), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_harness_without_subagents_refuses_a_called_agent_and_says_why() {
+        let (_package, reading) = video_producer("called-refusal", &hooks_json(HOOK_FORMAT));
+
+        let mut mapped = map_with(
+            &reading,
+            video_producer_config(json!({})),
+            &declaring(plugins_schema()),
+            &AgentPackageOptions::default(),
+        );
+
+        let agent = item(&mapped, "agent:/agents/reviewer");
+        assert_eq!(agent.status, DeclaredStatus::NotMapped);
+        let detail = agent.detail.as_deref().expect("a detail");
+        assert!(
+            detail.contains("cannot run a called agent as a subagent of its own"),
+            "{detail}"
+        );
+        assert!(detail.contains("nemo_fabric.agents.v1"), "{detail}");
+        let (outcome, stopped) = stopped_by(&mut mapped);
+        assert_eq!(outcome, PackageOutcome::Stopped);
+        assert!(stopped.contains(&"agent:/agents/reviewer".to_string()));
     }
 
     #[test]

@@ -50,6 +50,46 @@
                     "max_turns": {
                       "minimum": 1,
                       "type": "integer"
+                    },
+                    "plugins": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "paths": {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "paths"
+                      ],
+                      "type": "object"
+                    },
+                    "skills": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "paths": {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "paths"
+                      ],
+                      "type": "object"
+                    },
+                    "tools": {
+                      "items": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "array",
+                      "uniqueItems": true
                     }
                   },
                   "required": [
@@ -347,7 +387,7 @@
         "name": "nemo-fabric-adapters-claude",
         "version": "0.8.0"
       },
-      "sha256": "8ff3fd9acee08a4b1d4df12314b318ccaea66da9a0aff52015b0a41555fa544d",
+      "sha256": "208f94c1460416167ae3491a5ec60fa156747ea97422f5340e461295c04cc3cd",
       "source": "adapters/python/claude/claude.fabric-adapter.json"
     },
     "nvidia.fabric.cline": {
