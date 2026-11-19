@@ -910,7 +910,26 @@ def guardrails_hooks(config: AgentConfig) -> dict[str, list[HookMatcher]] | None
             answer["continue_"] = answer.pop("continue")
         return answer
 
-    return {"PreToolUse": [HookMatcher(hooks=[ask_guardrails])]}
+    async def ask_about_prompt(
+        hook_input: dict[str, Any],
+        _tool_use_id: str | None,
+        _context: dict[str, Any],
+    ) -> dict[str, Any]:
+        # The prompt goes to the same path before the model sees it; the server's input rails decide it.
+        body = {**hook_input, "hook_event_name": "UserPromptSubmit"}
+        try:
+            answer = await asyncio.to_thread(post, json.dumps(body).encode())
+        except (OSError, ValueError) as error:
+            return {
+                "decision": "block",
+                "reason": f"NeMo Guardrails at {endpoint} did not answer: {error}",
+            }
+        return answer if isinstance(answer, dict) else {}
+
+    return {
+        "PreToolUse": [HookMatcher(hooks=[ask_guardrails])],
+        "UserPromptSubmit": [HookMatcher(hooks=[ask_about_prompt])],
+    }
 
 
 def guardrails_model_name(model: AgentModelConfig) -> str:
