@@ -1371,7 +1371,9 @@ class DeepAgentsRuntime:
             agent = create_deep_agent(
                 **_supported_kwargs(create_deep_agent, agent_kwargs)
             )
-            max_turns = _max_turns(agent_config)
+            # The package's max_turns counts graph steps. harness.settings.recursion_limit
+            # raises that budget for one binding without changing the package or its lock.
+            max_turns = settings.get("recursion_limit", _max_turns(agent_config))
             if max_turns is not None:
                 agent = agent.with_config({"recursion_limit": max_turns})
             self._agent = agent

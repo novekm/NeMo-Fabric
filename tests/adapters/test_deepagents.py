@@ -3630,6 +3630,19 @@ async def test_bedrock_converse_needs_no_api_key(tmp_path, make_payload, fake_sd
     )
 
 
+async def test_recursion_limit_setting_overrides_the_package_turn_limit(
+    tmp_path, make_payload, fake_sdks
+):
+    payload = make_payload(tmp_path)
+    payload["config"]["runtime"] = {"max_turns": 4}
+    payload["config"]["harness"] = {"settings": {"recursion_limit": 30}}
+
+    output = await invoke_once(payload)
+
+    assert output["failed"] is False, output["error"]
+    fake_sdks["agent"].with_config.assert_called_once_with({"recursion_limit": 30})
+
+
 async def test_unset_sampling_preserves_chat_model_defaults(
     tmp_path, make_payload, fake_sdks
 ):

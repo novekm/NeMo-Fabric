@@ -148,6 +148,11 @@
     },
     "type": "object",
     "properties": {
+      "recursion_limit": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "LangGraph recursion limit (graph steps) for this binding. Overrides the package's max_turns, which also sets this limit; the package and its lock stay unchanged."
+      },
       "reasoning_effort": {
         "type": "string",
         "enum": ["none", "minimal", "low", "medium", "high", "xhigh"],
