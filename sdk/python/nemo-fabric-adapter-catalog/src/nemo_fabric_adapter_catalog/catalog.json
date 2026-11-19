@@ -2259,6 +2259,11 @@
                 "xhigh"
               ],
               "type": "string"
+            },
+            "recursion_limit": {
+              "description": "LangGraph recursion limit (graph steps) for this binding. Overrides the package's max_turns, which also sets this limit; the package and its lock stay unchanged.",
+              "minimum": 1,
+              "type": "integer"
             }
           },
           "required": [],
@@ -2345,7 +2350,7 @@
         "name": "nemo-fabric-adapters-deepagents",
         "version": "0.8.0"
       },
-      "sha256": "bf6a925f639c2e9763828b525eba0eae5e902c4fd46c7dfda111a42478f9ee1a",
+      "sha256": "2364a90a40cd74e1305ed129328dd8f601b0161a7851fdb80ef6881c213309fd",
       "source": "adapters/python/deepagents/deepagents.fabric-adapter.json"
     },
     "nvidia.fabric.mini-swe-agent": {
