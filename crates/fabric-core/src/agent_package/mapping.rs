@@ -30,7 +30,8 @@ use super::needs::need_lines;
 use super::options::AgentPackageOptions;
 use super::paths::json_pointer;
 use super::report::{
-    DeclaredItem, DeclaredKind, DeclaredStatus, ItemEffect, MappingGap, ModelOrigin, ModelReport,
+    CalledModel, DeclaredItem, DeclaredKind, DeclaredStatus, ItemEffect, MappingGap, ModelOrigin,
+    ModelReport,
 };
 use crate::config::{
     AdapterConfigField, FabricConfig, InstructionConfig, InstructionMode, McpServerConfig,
@@ -101,7 +102,22 @@ pub(super) fn unmapped_model(reading: &PackageReading) -> ModelReport {
         origin: ModelOrigin::NotEvaluated,
         parameters_applied: Vec::new(),
         parameters_not_applied: Vec::new(),
+        called: called_models(reading),
     }
+}
+
+/// The model each called agent takes, at any depth.
+fn called_models(reading: &PackageReading) -> Vec<CalledModel> {
+    reading
+        .called
+        .iter()
+        .filter_map(|called| {
+            Some(CalledModel {
+                agent: called.place.join("/"),
+                declared_source: called.model_source.clone()?,
+            })
+        })
+        .collect()
 }
 
 /// The requested mode when the adapter offers it. With no request: replace when
@@ -304,6 +320,7 @@ impl<'a> Mapper<'a> {
             },
             parameters_applied: Vec::new(),
             parameters_not_applied: Vec::new(),
+            called: called_models(reading),
         };
         let model_key = caller_model.map(|(key, _)| key.clone());
         Self {
