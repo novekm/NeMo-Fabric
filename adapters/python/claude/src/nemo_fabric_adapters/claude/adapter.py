@@ -849,6 +849,8 @@ _GUARDRAILS_RUN_HEADER = "x-nemo-run-id"
 _GUARDRAILS_AGENT_NAME_HEADER = "x-nemo-agent-name"
 _GUARDRAILS_AGENT_DIGEST_HEADER = "x-nemo-agent-digest"
 _GUARDRAILS_TIMEOUT_SECONDS = 30.0
+# The Claude Code switch for traffic that is not the turn itself, such as the request that names a session.
+_NONESSENTIAL_TRAFFIC = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
 
 
 def guardrails_hooks(config: AgentConfig) -> dict[str, list[HookMatcher]] | None:
@@ -1285,6 +1287,11 @@ def build_options(
     mcp = _stage_mcp_config(config, runtime_context, base_dir)
     if mcp is not None:
         environment.update(mcp.environment)
+    if _settings(config).get("nemo_guardrails"):
+        # Claude Code sends a prompt to the model on its own for work such as naming the session, apart from the
+        # turn and before any hook. With NeMo Guardrails checking prompts, that traffic is off, so a prompt the
+        # checks block reaches the model by no other way.
+        environment[_NONESSENTIAL_TRAFFIC] = "1"
     try:
         return ClaudeAgentOptions(
             cwd=resolve_cwd(runtime_context, base_dir),

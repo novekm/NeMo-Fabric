@@ -3030,3 +3030,12 @@ async def test_a_prompt_is_blocked_when_guardrails_does_not_answer(claude_payloa
 def test_without_the_guardrails_setting_no_prompt_hook_is_added(claude_payload):
     options = build_options(claude_payload)
     assert "UserPromptSubmit" not in (options.hooks or {})
+
+
+def test_with_guardrails_claude_code_sends_no_prompt_outside_the_turn(claude_payload):
+    claude_payload["config"]["harness"]["settings"]["nemo_guardrails"] = {"url": "http://127.0.0.1:8100"}
+    assert build_options(claude_payload).env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+
+
+def test_without_guardrails_claude_code_traffic_is_left_as_it_is(claude_payload):
+    assert build_options(claude_payload).env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "") == ""
