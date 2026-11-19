@@ -235,7 +235,7 @@ The mapped configuration then holds the following keys. A configuration written 
 
 Planning rejects a key the selected adapter does not declare and a value that does not fit the adapter's schema. When the runtime starts, the adapter checks every plugin, hook, and called agent. A part the adapter cannot use fails the start with `claude_invalid_configuration` and names the part. The adapter never leaves one out silently.
 
-The adapter uses plugin folders and hook folders in place and does not copy them. The loader checks a package's files against its lock when it loads the package. A file that changes after the load is the file Claude Code reads or the adapter runs, so keep the package folder unchanged while the runtime lives.
+The adapter uses plugin folders and hook folders in place and does not copy them, with one exception: a plugin folder whose manifest is at `plugin.json`, the layout of an agent package, is copied under the artifact root with the manifest at `.claude-plugin/plugin.json`, where Claude Code reads it. The loader checks a package's files against its lock when it loads the package. A file that changes after the load is the file Claude Code reads or the adapter runs, so keep the package folder unchanged while the runtime lives.
 
 ### Plugins
 

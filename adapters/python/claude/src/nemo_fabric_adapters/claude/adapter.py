@@ -552,30 +552,76 @@ def _extension(config: AgentConfig, key: str) -> dict[str, Any]:
     return value
 
 
-def _package_plugins(config: AgentConfig, base_dir: str) -> list[dict[str, str]]:
-    """Return the plugin folders an agent package declares as local Claude plugins.
+def _claude_plugin_folder(
+    folder: Path,
+    *,
+    runtime_context: RuntimeContext,
+    base_dir: str,
+    where: str,
+) -> Path:
+    """Return a folder Claude Code reads as a plugin.
 
-    Each folder must hold the manifest Claude Code reads,
-    ``.claude-plugin/plugin.json``.
+    Claude Code reads ``.claude-plugin/plugin.json``. A plugin folder that is
+    laid out for it is used in place. A plugin folder with its manifest at
+    ``plugin.json``, the layout of an agent package, is copied under the
+    artifact root with that manifest at the place Claude Code reads. The
+    package's own folder is never written to.
     """
+
+    if not folder.is_dir():
+        raise AdapterConfigError(
+            "claude_invalid_configuration",
+            f"{where} path must be a directory containing "
+            f".claude-plugin/plugin.json or plugin.json: {folder}",
+        )
+    if (folder / ".claude-plugin" / "plugin.json").is_file():
+        return folder
+    if not (folder / "plugin.json").is_file():
+        raise AdapterConfigError(
+            "claude_invalid_configuration",
+            f"{where} path must be a directory containing "
+            f".claude-plugin/plugin.json or plugin.json: {folder}",
+        )
+    staged = (
+        _artifact_root(runtime_context, base_dir)
+        / ".fabric"
+        / "claude"
+        / "package-plugins"
+        / sha256(f"{runtime_context.runtime_id}/{folder}".encode()).hexdigest()
+        / folder.name
+    )
+    if staged.exists():
+        shutil.rmtree(staged)
+    shutil.copytree(folder, staged)
+    (staged / ".claude-plugin").mkdir(exist_ok=True)
+    shutil.copyfile(
+        staged / "plugin.json", staged / ".claude-plugin" / "plugin.json"
+    )
+    return staged
+
+
+def _package_plugins(
+    config: AgentConfig, runtime_context: RuntimeContext, base_dir: str
+) -> list[dict[str, str]]:
+    """Return the plugin folders an agent package declares as local Claude plugins."""
 
     paths = _string_list(
         _extension(config, _PLUGINS_KEY).get("paths"), name=f"{_PLUGINS_KEY}.paths"
     )
-    plugins: list[dict[str, str]] = []
-    for value in paths:
-        plugin_path = _resolve_path(base_dir, value)
-        if (
-            not plugin_path.is_dir()
-            or not (plugin_path / ".claude-plugin" / "plugin.json").is_file()
-        ):
-            raise AdapterConfigError(
-                "claude_invalid_configuration",
-                f"{_PLUGINS_KEY} path must be a directory containing "
-                f".claude-plugin/plugin.json: {plugin_path}",
-            )
-        plugins.append({"type": "local", "path": str(plugin_path)})
-    return plugins
+    return [
+        {
+            "type": "local",
+            "path": str(
+                _claude_plugin_folder(
+                    _resolve_path(base_dir, value),
+                    runtime_context=runtime_context,
+                    base_dir=base_dir,
+                    where=_PLUGINS_KEY,
+                )
+            ),
+        }
+        for value in paths
+    ]
 
 
 def _stage_relay_plugin(plugin_path: Path, executable: Path) -> None:
@@ -1130,7 +1176,12 @@ def _package_agents(
         for value in _folder_paths(
             entry, "plugins", where=where, base_dir=base_dir
         ):
-            folder = value
+            folder = _claude_plugin_folder(
+                value,
+                runtime_context=runtime_context,
+                base_dir=base_dir,
+                where=f"a called agent's plugin ({where})",
+            )
             manifest = _plugin_manifest_name(folder)
             plugins.append({"type": "local", "path": str(folder)})
             skills.extend(_skill_names_in_plugin(folder, manifest))
@@ -1197,7 +1248,7 @@ def build_options(
         if permission_mode == "dontAsk" and enabled_tools is not None
         else []
     )
-    package_plugins = _package_plugins(config, base_dir)
+    package_plugins = _package_plugins(config, runtime_context, base_dir)
     agents, agent_plugins = _package_agents(config, runtime_context, base_dir)
     hooks = _hooks(config, runtime_context, base_dir)
     plugins = _stage_skill_plugin(config, runtime_context, base_dir)

@@ -347,7 +347,7 @@ def test_build_options_enables_skills_for_a_package_plugin(
 
 @pytest.mark.parametrize(
     "broken",
-    ["missing", "file", "no-manifest", "root-manifest-only"],
+    ["missing", "file", "no-manifest"],
 )
 def test_build_options_rejects_a_package_plugin_claude_cannot_read(
     agent_config: dict[str, Any],
@@ -361,8 +361,6 @@ def test_build_options_rejects_a_package_plugin_claude_cannot_read(
         plugin.write_text("not a folder", encoding="utf-8")
     elif broken != "missing":
         plugin.mkdir()
-    if broken == "root-manifest-only":
-        (plugin / "plugin.json").write_text('{"name": "remotion"}', encoding="utf-8")
     agent_config["extensions"][PLUGINS_KEY]["paths"].append(str(plugin))
 
     with pytest.raises(adapter.AdapterConfigError) as caught:
@@ -389,6 +387,38 @@ def test_build_options_passes_called_agents(
             prompt="Write captions in the language you are given.",
         ),
     }
+
+
+def test_build_options_loads_a_package_plugin_that_keeps_its_manifest_at_the_root(
+    agent_config: dict[str, Any],
+    build_options: Callable[..., ClaudeAgentOptions],
+    package: Path,
+):
+    # The layout an agent package gives a plugin: plugin.json, no .claude-plugin.
+    plugin = package / "plugins" / "review-kit"
+    (plugin / "skills" / "checklist").mkdir(parents=True)
+    (plugin / "plugin.json").write_text('{"name": "review-kit"}', encoding="utf-8")
+    (plugin / "skills" / "checklist" / "SKILL.md").write_text(
+        "---\nname: checklist\ndescription: Checks.\n---\nCheck.\n", encoding="utf-8"
+    )
+    agent_config["extensions"][PLUGINS_KEY]["paths"] = [str(plugin)]
+    agent_config["extensions"][AGENTS_KEY]["reviewer"]["plugins"] = {
+        "paths": [str(plugin)]
+    }
+
+    options = build_options()
+
+    staged = [Path(entry["path"]) for entry in options.plugins]
+    assert len(staged) == 2
+    for folder in staged:
+        assert folder != plugin
+        assert (folder / ".claude-plugin" / "plugin.json").read_text(
+            encoding="utf-8"
+        ) == '{"name": "review-kit"}'
+        assert (folder / "skills" / "checklist" / "SKILL.md").is_file()
+    assert options.agents["reviewer"].skills == ["review-kit:checklist"]
+    # The package's own folder is not written to.
+    assert not (plugin / ".claude-plugin").exists()
 
 
 def test_build_options_gives_a_called_agent_its_tools_skills_and_plugins(
