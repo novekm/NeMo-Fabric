@@ -3614,6 +3614,22 @@ async def test_generic_model_receives_normalized_sampling(
     )
 
 
+async def test_bedrock_converse_needs_no_api_key(tmp_path, make_payload, fake_sdks):
+    """Bedrock signs with the credential chain (a role), so no key variable is required or sent."""
+    payload = make_payload(tmp_path)
+    payload["config"]["models"]["default"] = {
+        "provider": "bedrock_converse",
+        "model": "us.anthropic.claude-haiku-5-5",
+    }
+
+    output = await invoke_once(payload)
+
+    assert output["failed"] is False, output["error"]
+    fake_sdks["init_chat_model"].assert_called_once_with(
+        model="us.anthropic.claude-haiku-5-5", model_provider="bedrock_converse"
+    )
+
+
 async def test_unset_sampling_preserves_chat_model_defaults(
     tmp_path, make_payload, fake_sdks
 ):

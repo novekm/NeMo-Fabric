@@ -57,6 +57,9 @@ from pydantic import ValidationError
 HARNESS = "deepagents"
 # Providers we serve through the OpenAI-compatible ``ChatOpenAI`` client.
 OPENAI_COMPATIBLE_PROVIDERS = {"nvidia", "openai", "openai-compatible"}
+# Providers that sign requests with the cloud credential chain (an instance or task
+# role) and take no API key.
+CREDENTIAL_CHAIN_PROVIDERS = {"bedrock_converse"}
 # MCP transports langchain-mcp-adapters accepts (after normalization).
 VALID_MCP_TRANSPORTS = {"stdio", "sse", "streamable_http", "websocket"}
 # Upper bound on listing one MCP server's tools at startup. Unreachable servers
@@ -197,6 +200,8 @@ def resolve_api_key_env(model_config: AgentModelConfig) -> str:
     if explicit is not None:
         return explicit
     provider = model_config.provider
+    if provider in CREDENTIAL_CHAIN_PROVIDERS:
+        return ""
     if provider == "openai":
         return "OPENAI_API_KEY"
     raise AdapterConfigError(
@@ -229,7 +234,7 @@ def preflight_check(model_config: AgentModelConfig) -> None:
         )
 
     api_key_env = resolve_api_key_env(model_config)
-    if not os.environ.get(api_key_env):
+    if api_key_env and not os.environ.get(api_key_env):
         raise RuntimeError(
             f"the model-provider credential env var '{api_key_env}' is not set in the "
             "environment. Set it to your API key, or set models.default.api_key_env to the "
@@ -276,7 +281,7 @@ def build_chat_model(
 
     model_name = selected_model_name(model_config)
     api_key_env = resolve_api_key_env(model_config)
-    api_key = os.environ[api_key_env]
+    api_key = os.environ[api_key_env] if api_key_env else None
 
     provider = model_config.provider
     base_url = model_config.base_url
@@ -308,7 +313,9 @@ def build_chat_model(
         # Generic provider hook: honor an explicit non-OpenAI-compatible provider.
         from langchain.chat_models import init_chat_model
 
-        kwargs = {"model": model_name, "model_provider": provider, "api_key": api_key}
+        kwargs = {"model": model_name, "model_provider": provider}
+        if api_key is not None:
+            kwargs["api_key"] = api_key
         if temperature is not None:
             kwargs["temperature"] = temperature
         if top_p is not None:
