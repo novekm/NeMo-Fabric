@@ -332,7 +332,7 @@ An entry can also carry `tools`, `skills`, and `plugins`:
 - `skills.paths` lists skill folders. The adapter copies them into a plugin of the session and names them on that subagent, so no other called agent lists them.
 - `plugins.paths` lists plugin folders. The session loads each plugin, and the subagent names the skills the plugin holds.
 
-The model is not part of an entry. A Claude subagent runs on the model of the run unless it names its own, and the loader reports the model a package names for a called agent as not used. The adapter passes no connector or hook that a called agent declares.
+The entry's schema does not take a model, a timeout, a connector or a hook: a Claude subagent runs on the model of the run, and the load report says `not_mapped` for each of these that a called agent declares.
 
 Claude Code lets only the main agent start a subagent, so a called agent cannot call another. The adapter does not count or limit how many run at one time.
 
