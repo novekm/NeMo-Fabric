@@ -536,7 +536,7 @@
         },
         {
           "const": "bound",
-          "description": "A custom tool or a called agent the caller supplies. `bound_to` names\nthe caller's target. Nothing was written into the config, and it does\nnot show that the target exists.",
+          "description": "A custom tool or a called agent the caller supplies. `bound_to` names\nthe caller's target. Nothing was written into the config, and it does\nnot show that the target exists. Also a thing that a called agent the\ncaller bound declares for its own run: the caller applies it, the\nline has no `bound_to`, and `detail` names the agent's binding.",
           "type": "string"
         },
         {

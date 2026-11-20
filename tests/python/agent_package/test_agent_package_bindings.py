@@ -436,8 +436,8 @@ def member_with_more_fixture(team_dir):
     lock_entry(lock, WRITER)["digest"] = file_digest(path)
     write_json(team_dir / LOCK_NAME, lock)
     return {
-        "agent:/agents/writer/limits/max_total_tokens": "not_mapped",
-        "agent:/agents/writer/tools/0": "not_mapped",
+        "agent:/agents/writer/limits/max_total_tokens": "bound",
+        "agent:/agents/writer/tools/0": "bound",
         "agent:/agents/writer/credentials/style-guide": "could_not_be_checked",
         "agent:/agents/writer/runtime/software/python3": "could_not_be_checked",
     }
@@ -448,15 +448,24 @@ def test_bound_member_keeps_a_line_for_each_other_thing_it_declares(
 ):
     report = strict_load(team_bindings)
 
-    # The writer and its two tools are bound, and that accounts for nothing
-    # else the writer declares: each other required thing stops the load.
+    # The writer and its two tools are bound. The writer's binding accounts
+    # for what the caller applies when it runs the writer. Nothing could
+    # check the credential and the need, and each stops the load.
     assert declared(report, "agent:/agents/writer")["status"] == "bound"
     assert report.outcome == "stopped"
-    assert list(report.stopped_by) == list(member_with_more)
+    assert list(report.stopped_by) == [
+        item_id
+        for item_id, status in member_with_more.items()
+        if status == "could_not_be_checked"
+    ]
     assert report.config is None
     for item_id, status in member_with_more.items():
         line = declared(report, item_id)
         assert line["status"] == status, item_id
+        accounted = (line["detail"] or "").startswith(
+            "accounted for by the `agents.writer` binding"
+        )
+        assert accounted == (status == "bound"), item_id
         assert line["stated_by"] == "called_agent", item_id
         assert line["document"] == "writer", item_id
         assert line["required"] is True, item_id
@@ -486,19 +495,26 @@ def test_things_of_a_bound_member_follow_the_two_settings(
         return {item["id"] for item in report.declared if item["effect"] == "warned"}
 
     unchecked = {
-        item_id for item_id, status in member_with_more.items() if status != "not_mapped"
+        item_id
+        for item_id, status in member_with_more.items()
+        if status == "could_not_be_checked"
     }
 
-    # The default settings stop on what is not mapped and warn about the rest.
+    # The writer's binding accounts for what the caller applies, so the
+    # default settings stop on nothing and warn about what was not checked.
     default = load("stop", "warn")
-    assert default.outcome == "stopped"
-    assert set(default.stopped_by) == set(member_with_more) - unchecked
+    assert default.outcome == "ready"
+    assert default.stopped_by == ()
     assert warned_about(default) == unchecked
 
-    # Told to continue, the load is ready and each of the things is a warning.
+    # Told to stop on what was not checked, the load stops on those lines.
+    strict = load("stop", "stop")
+    assert strict.outcome == "stopped"
+    assert set(strict.stopped_by) == unchecked
+
     warned = load("warn", "warn")
     assert warned.outcome == "ready"
-    assert warned_about(warned) == set(member_with_more)
+    assert warned_about(warned) == unchecked
     # Nothing of the writer reaches the config.
     encoded = json.dumps(warned.to_config().to_mapping())
     assert "style-guide" not in encoded

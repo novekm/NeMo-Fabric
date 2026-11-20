@@ -918,6 +918,7 @@ mod tests {
     fn a_bound_called_agent_keeps_a_line_for_everything_else_it_declares() {
         use DeclaredKind::{Field, Limit, ModelSetting, Need, Part, Tool};
         use DeclaredStatus::{Bound, CouldNotBeChecked, NotMapped, Skipped};
+        use MappingGap::{ContentAbsent, NotResolved};
 
         let package = team_with_a_full_member("full-member");
         // The machine of the load has less memory than the writer needs. It is
@@ -932,30 +933,52 @@ mod tests {
 
         let report = load(&package, options(PackageAction::Stop, PackageAction::Stop));
 
-        // (id below `agent:/agents/writer`, kind, required, status)
+        // (id below `agent:/agents/writer`, kind, required, status, gap).
+        // The writer's binding accounts for what the caller applies. It does
+        // not account for a skill whose content is not in the package, for an
+        // optional skill the lock leaves out, or for what nothing could check.
         let lines = [
-            ("/model/source", ModelSetting, false, NotMapped),
+            ("/model/source", ModelSetting, false, Bound, None),
             (
                 "/model/parameters/temperature",
                 ModelSetting,
                 false,
-                NotMapped,
+                Bound,
+                None,
             ),
-            ("/limits/max_total_tokens", Limit, true, NotMapped),
-            ("/limits/max_turns", Limit, true, NotMapped),
-            ("/skills/review", Part, true, NotMapped),
-            ("/skills/style", Part, true, NotMapped),
-            ("/skills/tone", Part, false, NotMapped),
-            ("/connectors/tickets", Part, true, NotMapped),
-            ("/hooks/guard", Part, true, NotMapped),
-            ("/tools/0", Tool, true, NotMapped),
-            ("/custom_tools/spell_check", Part, true, Bound),
-            ("/policies/licensed", Part, true, NotMapped),
-            ("/credentials/tickets-token", Part, true, CouldNotBeChecked),
-            ("/runtime/compute/memory", Need, true, CouldNotBeChecked),
-            ("/model/min_context_tokens", Need, true, CouldNotBeChecked),
-            ("/outputs/draft", Field, false, Skipped),
-            ("/extensions/dispatch", Field, false, Skipped),
+            ("/limits/max_total_tokens", Limit, true, Bound, None),
+            ("/limits/max_turns", Limit, true, Bound, None),
+            ("/skills/review", Part, true, Bound, None),
+            ("/skills/style", Part, true, NotMapped, Some(ContentAbsent)),
+            ("/skills/tone", Part, false, NotMapped, Some(NotResolved)),
+            ("/connectors/tickets", Part, true, Bound, None),
+            ("/hooks/guard", Part, true, Bound, None),
+            ("/tools/0", Tool, true, Bound, None),
+            ("/custom_tools/spell_check", Part, true, Bound, None),
+            ("/policies/licensed", Part, true, Bound, None),
+            (
+                "/credentials/tickets-token",
+                Part,
+                true,
+                CouldNotBeChecked,
+                None,
+            ),
+            (
+                "/runtime/compute/memory",
+                Need,
+                true,
+                CouldNotBeChecked,
+                None,
+            ),
+            (
+                "/model/min_context_tokens",
+                Need,
+                true,
+                CouldNotBeChecked,
+                None,
+            ),
+            ("/outputs/draft", Field, false, Skipped, None),
+            ("/extensions/dispatch", Field, false, Skipped, None),
         ];
         let below: Vec<&DeclaredItem> = report
             .declared
@@ -972,27 +995,37 @@ mod tests {
                 .map(|(id, ..)| format!("agent:/agents/writer{id}"))
                 .collect::<Vec<_>>()
         );
-        for (line, (id, kind, required, status)) in below.iter().zip(lines) {
+        for (line, (id, kind, required, status, gap)) in below.iter().zip(lines) {
             assert_eq!(line.kind, kind, "{id}");
             assert_eq!(line.required, required, "{id}");
             assert_eq!(line.status, status, "{id}");
+            assert_eq!(line.gap, gap, "{id}");
             assert_eq!(line.stated_by, StatedBy::CalledAgent, "{id}");
             assert_eq!(line.document, "writer", "{id}");
             assert!(line.mapped_to.is_empty(), "{id}");
-            if status == NotMapped {
-                assert_eq!(line.gap, Some(MappingGap::NoFabricField), "{id}");
-            }
+            // Only a line a binding was given for has a target. A line the
+            // writer's binding accounts for names that binding.
+            let detail = line.detail.as_deref().unwrap_or_default();
+            let given = id == "/custom_tools/spell_check";
+            assert_eq!(line.bound_to.is_some(), given, "{id}");
+            assert_eq!(
+                detail.starts_with("accounted for by the `agents.writer` binding"),
+                status == Bound && !given,
+                "{id}: {detail}"
+            );
         }
-        // The writer itself is bound, and that accounts for none of the rest:
-        // every required line that is not bound stops a strict load.
+        // The writer itself is bound. Every required line that is not bound
+        // stops a strict load: the skill that is not here, and what nothing
+        // could check.
         assert_eq!(item(&report, "agent:/agents/writer").status, Bound);
         assert_eq!(report.outcome, PackageOutcome::Stopped);
         assert!(report.config.is_none());
         let stops: Vec<String> = lines
             .iter()
-            .filter(|(_, _, required, status)| *required && *status != Bound)
+            .filter(|(_, _, required, status, _)| *required && *status != Bound)
             .map(|(id, ..)| format!("agent:/agents/writer{id}"))
             .collect();
+        assert_eq!(stops.len(), 4);
         assert_eq!(report.stopped_by, stops);
         // A part keeps the address of its lock entry, also one whose content is absent.
         for (id, address) in [
@@ -1040,14 +1073,18 @@ mod tests {
     }
 
     #[test]
-    fn a_binding_for_a_called_agent_accounts_for_nothing_else_it_declares() {
+    fn a_binding_for_a_called_agent_accounts_for_what_the_caller_applies_and_no_more() {
         // (the one other thing the writer declares, the file of a part it
-        // carries as (entry type, folder, file, content), the line that stops)
+        // carries as (entry type, folder, file, content), its line, whether
+        // the line stops the load). The caller applies a hook, a policy, a
+        // skill, a limit and a tool when it runs the writer. Nothing could
+        // check a credential or a need.
         let table = [
             (
                 json!({"hooks": {"guard": {"source": "./hooks/guard"}}}),
                 Some(("hook", "hooks/guard", "hooks.json", "{\"hooks\": {}}\n")),
                 "agent:/agents/writer/hooks/guard",
+                false,
             ),
             (
                 json!({"policies": {"licensed": {"source": "./policies/licensed"}}}),
@@ -1058,39 +1095,46 @@ mod tests {
                     "package licensed\n",
                 )),
                 "agent:/agents/writer/policies/licensed",
+                false,
             ),
             (
                 json!({"skills": {"review": {"source": "./skills/review"}}}),
                 Some(("skill", "skills/review", "SKILL.md", SKILL)),
                 "agent:/agents/writer/skills/review",
+                false,
             ),
             (
                 json!({"limits": {"max_total_tokens": 100000}}),
                 None,
                 "agent:/agents/writer/limits/max_total_tokens",
+                false,
             ),
             (
                 json!({"tools": [{"builtin": "shell"}]}),
                 None,
                 "agent:/agents/writer/tools/0",
+                false,
             ),
             (
                 json!({"credentials": {"tickets-token": {}}}),
                 None,
                 "agent:/agents/writer/credentials/tickets-token",
+                true,
             ),
             (
                 json!({"runtime": {"software": {"python3": {"version": ">= 3.11"}}}}),
                 None,
                 "agent:/agents/writer/runtime/software/python3",
+                true,
             ),
             (
                 json!({"model": {"capabilities": ["tool_calling"]}}),
                 None,
                 "agent:/agents/writer/model/capabilities/0",
+                true,
             ),
         ];
-        for (other, part, stops) in table {
+        for (other, part, id, stops) in table {
             let package = Package::new("one-other-thing");
             package.write_json(
                 "agent.json",
@@ -1140,16 +1184,318 @@ mod tests {
 
             let report = load(&package, strict);
 
-            // The writer is bound, and the one other thing stops the load by name.
+            // The writer is bound. What the caller applies is accounted for
+            // by that binding, and the rest stops the load by name.
             assert_eq!(
                 item(&report, "agent:/agents/writer").status,
                 DeclaredStatus::Bound,
-                "{stops}"
+                "{id}"
             );
-            assert_eq!(report.outcome, PackageOutcome::Stopped, "{stops}");
-            assert_eq!(report.stopped_by, [stops], "{stops}");
-            assert!(report.config.is_none(), "{stops}");
+            let line = item(&report, id);
+            assert_eq!(line.status == DeclaredStatus::Bound, !stops, "{id}");
+            assert_eq!(line.bound_to, None, "{id}");
+            if stops {
+                assert_eq!(report.outcome, PackageOutcome::Stopped, "{id}");
+                assert_eq!(report.stopped_by, [id], "{id}");
+                assert!(report.config.is_none(), "{id}");
+            } else {
+                assert_eq!(report.outcome, PackageOutcome::Ready, "{id}");
+                assert!(report.stopped_by.is_empty(), "{id}");
+                assert_eq!(line.effect, ItemEffect::None, "{id}");
+            }
         }
+    }
+
+    const FLOOR: &str = "host.floor:admission";
+    /// What each member of the engineering team declares for its own run.
+    const MEMBER_LINES: [&str; 6] = [
+        "limits/max_depth",
+        "limits/max_parallel",
+        "limits/max_turns",
+        "limits/timeout_seconds",
+        "skills/checklist",
+        "plugins/review-kit",
+    ];
+
+    /// A lead that may call one member at a time, and the members it lists.
+    /// Each member states four limits, a skill and a plugin, and calls nobody.
+    fn engineering_team(name: &str, members: &[&str]) -> Package {
+        let package = Package::new(name);
+        let mut agents = serde_json::Map::new();
+        let mut entries = Vec::new();
+        let mut listed = Vec::new();
+        for member in members {
+            let folder = format!("agents/{member}");
+            agents.insert(member.to_string(), json!({"source": format!("./{folder}")}));
+            package.write_json(
+                &format!("{folder}/agent.json"),
+                &agent(
+                    member,
+                    json!({
+                        "limits": {
+                            "max_depth": 0, "max_parallel": 1,
+                            "max_turns": 4, "timeout_seconds": 60
+                        },
+                        "skills": {"checklist": {"source": "./skills/checklist"}},
+                        "plugins": {"review-kit": {"source": "./plugins/review-kit"}}
+                    }),
+                ),
+            );
+            package.write(&format!("{folder}/skills/checklist/SKILL.md"), SKILL);
+            package.write(&format!("{folder}/plugins/review-kit/plugin.json"), "{}\n");
+            let at = format!("$/{folder}");
+            let parts = [
+                format!("{at}/plugins/review-kit"),
+                format!("{at}/skills/checklist"),
+            ];
+            for (part, kind) in parts.iter().zip(["plugin", "skill"]) {
+                let path = part.trim_start_matches("$/");
+                entries.push(package.folder_entry(part, kind, path, &format!("./{path}")));
+            }
+            let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+            entries.push(document_entry(
+                &package,
+                &at,
+                &format!("{folder}/agent.json"),
+                &parts,
+            ));
+            listed.push(at);
+        }
+        let mut lead = json!({"limits": {"max_depth": 1, "max_parallel": 1}});
+        if !members.is_empty() {
+            lead["agents"] = Value::Object(agents);
+        }
+        package.write_json("agent.json", &agent("lead", lead));
+        let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+        entries.push(document_entry(&package, "$", "agent.json", &listed));
+        entries.sort_by_key(|entry| entry["address"].as_str().map(str::to_string));
+        package.write_lock("", entries);
+        package
+    }
+
+    /// Both settings stop, the lead's two limits are bound, and each named
+    /// member is bound.
+    fn strict_with_members(bound: &[&str]) -> AgentPackageOptions {
+        let mut bindings = one("limits.max_depth", FLOOR);
+        bindings.insert("limits.max_parallel".to_string(), FLOOR.to_string());
+        for member in bound {
+            bindings.insert(format!("agents.{member}"), format!("app.agents:{member}"));
+        }
+        AgentPackageOptions {
+            if_unsupported: PackageAction::Stop,
+            if_unverified: PackageAction::Stop,
+            ..with(bindings)
+        }
+    }
+
+    /// (id, status, target) of every line that states a status worth comparing.
+    fn statuses(report: &AgentPackageReport) -> Vec<(&str, DeclaredStatus, Option<&str>)> {
+        report
+            .declared
+            .iter()
+            .map(|item| (item.id.as_str(), item.status, item.bound_to.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn a_bound_member_accounts_for_its_limits_skill_and_plugin_and_the_load_is_ready() {
+        let package = engineering_team("member-bound", &["reviewer"]);
+
+        let report = load(&package, strict_with_members(&["reviewer"]));
+
+        assert_eq!(report.outcome, PackageOutcome::Ready);
+        assert!(report.stopped_by.is_empty());
+        let reviewer = item(&report, "agent:/agents/reviewer");
+        assert_eq!(reviewer.status, DeclaredStatus::Bound);
+        assert_eq!(reviewer.bound_to.as_deref(), Some("app.agents:reviewer"));
+        for line in MEMBER_LINES {
+            let id = format!("agent:/agents/reviewer/{line}");
+            let line = item(&report, &id);
+            assert_eq!(line.status, DeclaredStatus::Bound, "{id}");
+            assert_eq!(line.effect, ItemEffect::None, "{id}");
+            assert_eq!(line.gap, None, "{id}");
+            assert!(line.required, "{id}");
+            assert_eq!(line.stated_by, StatedBy::CalledAgent, "{id}");
+            // The line has no target of its own. It names the binding.
+            assert_eq!(line.bound_to, None, "{id}");
+            assert!(line.mapped_to.is_empty(), "{id}");
+            assert_eq!(
+                line.detail.as_deref(),
+                Some(
+                    "accounted for by the `agents.reviewer` binding: the caller that runs the agent applies this. NeMo Fabric configures one agent and applies nothing a called agent declares"
+                ),
+                "{id}"
+            );
+        }
+        // The lines with a target are the bindings that were given.
+        let given: BTreeMap<String, String> = report
+            .declared
+            .iter()
+            .filter_map(|item| Some((item.id.clone(), item.bound_to.clone()?)))
+            .collect();
+        assert_eq!(
+            given.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "agent:/agents/reviewer",
+                "agent:/limits/max_depth",
+                "agent:/limits/max_parallel"
+            ]
+        );
+        // The skill and the plugin were still compared with the lock.
+        for address in [
+            "$/agents/reviewer/skills/checklist",
+            "$/agents/reviewer/plugins/review-kit",
+        ] {
+            assert!(
+                report.digests.iter().any(|check| check.address == address
+                    && check.result == super::super::model::Integrity::Verified),
+                "{address}"
+            );
+        }
+        // Nothing of the member reaches the config.
+        let config = serde_json::to_string(&report.config).expect("a config");
+        assert!(!config.contains("review-kit") && !config.contains("checklist"));
+    }
+
+    #[test]
+    fn a_member_that_is_not_bound_stops_the_load_on_its_own_line() {
+        let package = engineering_team("member-unbound", &["reviewer"]);
+
+        let report = load(&package, strict_with_members(&[]));
+
+        // The adapter takes no called agents and nothing runs the member:
+        // its line stops the load, and nothing below it is listed.
+        assert_eq!(report.outcome, PackageOutcome::Stopped);
+        assert_eq!(report.stopped_by, ["agent:/agents/reviewer"]);
+        assert!(report.config.is_none());
+        assert_eq!(
+            statuses(&report),
+            [
+                ("agent:/name", DeclaredStatus::Mapped, None),
+                ("agent:/description", DeclaredStatus::Mapped, None),
+                (
+                    "agent:/limits/max_depth",
+                    DeclaredStatus::Bound,
+                    Some(FLOOR)
+                ),
+                (
+                    "agent:/limits/max_parallel",
+                    DeclaredStatus::Bound,
+                    Some(FLOOR)
+                ),
+                ("agent:/agents/reviewer", DeclaredStatus::NotMapped, None),
+            ]
+        );
+        let reviewer = item(&report, "agent:/agents/reviewer");
+        assert_eq!(reviewer.gap, Some(MappingGap::AdapterDoesNotAccept));
+        assert_eq!(reviewer.effect, ItemEffect::Stopped);
+        let detail = reviewer.detail.as_deref().expect("a detail");
+        assert!(
+            detail.ends_with("gives a binding for `agents.reviewer`"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn one_member_of_several_that_is_not_bound_stops_the_load_alone() {
+        let members = ["coder", "reviewer", "tester"];
+        let package = engineering_team("one-unbound", &members);
+
+        let report = load(&package, strict_with_members(&["coder", "reviewer"]));
+
+        assert_eq!(report.outcome, PackageOutcome::Stopped);
+        assert_eq!(report.stopped_by, ["agent:/agents/tester"]);
+        for member in ["coder", "reviewer"] {
+            for line in MEMBER_LINES {
+                let id = format!("agent:/agents/{member}/{line}");
+                let line = item(&report, &id);
+                assert_eq!(line.status, DeclaredStatus::Bound, "{id}");
+                assert_eq!(line.effect, ItemEffect::None, "{id}");
+                let detail = line.detail.as_deref().expect("a detail");
+                assert!(
+                    detail.starts_with(&format!("accounted for by the `agents.{member}` binding")),
+                    "{id}: {detail}"
+                );
+            }
+        }
+        // A binding of one member accounts for nothing of another.
+        assert_eq!(
+            item(&report, "agent:/agents/tester").status,
+            DeclaredStatus::NotMapped
+        );
+        assert!(
+            report
+                .declared
+                .iter()
+                .all(|item| !item.id.starts_with("agent:/agents/tester/"))
+        );
+    }
+
+    #[test]
+    fn a_bound_member_does_not_hide_content_that_changed_or_a_lead_that_asks_more() {
+        // A skill file of the member that changed after the lock was written.
+        let package = engineering_team("member-changed", &["reviewer"]);
+        package.write(
+            "agents/reviewer/skills/checklist/SKILL.md",
+            "changed after the lock\n",
+        );
+        let (code, subject) = refusal(&package, strict_with_members(&["reviewer"]));
+        assert_eq!(code, "package_digest_mismatch");
+        assert_eq!(subject, "$/agents/reviewer/skills/checklist");
+
+        // A limit of the lead with no binding still stops the load by name.
+        let package = engineering_team("lead-unbound", &["reviewer"]);
+        let mut options = strict_with_members(&["reviewer"]);
+        options.bindings.remove("limits.max_parallel");
+        let report = load(&package, options);
+        assert_eq!(report.outcome, PackageOutcome::Stopped);
+        assert_eq!(report.stopped_by, ["agent:/limits/max_parallel"]);
+    }
+
+    #[test]
+    fn a_package_of_one_agent_has_the_lines_it_had() {
+        let package = engineering_team("single", &[]);
+
+        let report = load(&package, strict_with_members(&[]));
+
+        assert_eq!(report.outcome, PackageOutcome::Ready);
+        assert!(report.stopped_by.is_empty());
+        assert_eq!(
+            statuses(&report),
+            [
+                ("agent:/name", DeclaredStatus::Mapped, None),
+                ("agent:/description", DeclaredStatus::Mapped, None),
+                (
+                    "agent:/limits/max_depth",
+                    DeclaredStatus::Bound,
+                    Some(FLOOR)
+                ),
+                (
+                    "agent:/limits/max_parallel",
+                    DeclaredStatus::Bound,
+                    Some(FLOOR)
+                ),
+            ]
+        );
+        // With no binding the same package stops on its two limits, as before.
+        let report = load(
+            &package,
+            AgentPackageOptions {
+                if_unverified: PackageAction::Stop,
+                ..AgentPackageOptions::default()
+            },
+        );
+        assert_eq!(report.outcome, PackageOutcome::Stopped);
+        assert_eq!(
+            report.stopped_by,
+            ["agent:/limits/max_depth", "agent:/limits/max_parallel"]
+        );
+        assert!(
+            report
+                .declared
+                .iter()
+                .all(|item| item.stated_by != StatedBy::CalledAgent && item.bound_to.is_none())
+        );
     }
 
     #[test]

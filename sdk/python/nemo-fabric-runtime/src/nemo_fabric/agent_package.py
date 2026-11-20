@@ -454,8 +454,9 @@ def load_agent_package(
             load. With no binding it stops a load under ``if_unsupported="stop"``.
             A key that names nothing the package declares is refused with
             ``package_binding_undeclared``. A binding for a called agent
-            accounts for nothing else that agent declares. Each such thing
-            has a line of its own in the report. The mapped config does not
+            also accounts for what you apply when you run that agent, such
+            as its limits, skills and plugins: each has a line of its own
+            in the report with the status ``bound`` and no ``bound_to``. The mapped config does not
             hold the bindings. They are in the report.
         checker: A program that decides whether the loaded package may
             start: the program, then its arguments. ``None`` asks no

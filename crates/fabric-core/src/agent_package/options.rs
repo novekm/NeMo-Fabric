@@ -72,7 +72,10 @@ pub struct AgentPackageOptions {
     /// load. A key that names nothing the package declares is refused. A
     /// binding changes nothing else: no need, no pin, no schema finding and
     /// no other declared thing. Everything else a bound called agent declares
-    /// keeps a line of its own in the report, and no binding accounts for it.
+    /// keeps a line of its own in the report. The agent's binding accounts
+    /// for what the caller applies when it runs the agent, such as its limits
+    /// and the parts the package carries; its custom tools and the agents it
+    /// lists each need a binding of their own.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<String, String>,
     /// A program that decides whether the loaded package may start: the

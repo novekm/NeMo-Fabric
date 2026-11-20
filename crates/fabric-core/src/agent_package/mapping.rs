@@ -237,6 +237,17 @@ impl DeclaredItem {
         self
     }
 
+    /// A thing a called agent declares for its own run. The caller that bound
+    /// the agent under `key` runs it and applies this. The line has no target
+    /// of its own: `bound_to` stays for the lines a binding was given for.
+    fn accounted_for(mut self, key: &str) -> Self {
+        self.status = DeclaredStatus::Bound;
+        self.detail = Some(format!(
+            "accounted for by the `{key}` binding: the caller that runs the agent applies this. NeMo Fabric configures one agent and applies nothing a called agent declares"
+        ));
+        self
+    }
+
     fn unchecked(mut self, detail: impl Into<String>) -> Self {
         self.status = DeclaredStatus::CouldNotBeChecked;
         self.detail = Some(detail.into());
@@ -1716,7 +1727,8 @@ impl<'a> Mapper<'a> {
     /// A binding accounts for running the agent, never for its content: the
     /// agent's document is in the package and was checked against the lock,
     /// or the agent is not bound. The same holds for an agent that goes to
-    /// the adapter.
+    /// the adapter. The caller that binds the agent runs it, so the binding
+    /// also accounts for what the agent declares for its own run.
     fn called_agent(
         &mut self,
         root: &Doc<'a>,
@@ -1739,7 +1751,7 @@ impl<'a> Mapper<'a> {
         });
         // Who runs the agent, when its document is here: the caller that
         // bound it, or the harness that gets an entry for it.
-        let mut run_by = (target.is_some() && !left_out).then_some(RunBy::Caller);
+        let mut run_by = (target.is_some() && !left_out).then(|| RunBy::Caller(key.clone()));
         if self.evaluate {
             let not_applied = if target.is_some() {
                 "the binding was not applied: "
@@ -1753,7 +1765,7 @@ impl<'a> Mapper<'a> {
                 ),
                 (Some(target), Some(_), _) => item.bound(
                     target,
-                    "the caller runs this agent, with the name, description and instructions its document gives. The document was checked against the lock. Everything else it declares follows, each thing on a line of its own: a binding accounts for a custom tool and for an agent it lists, and for nothing else",
+                    "the caller runs this agent, with the name, description and instructions its document gives. The document was checked against the lock. Everything else it declares follows, each thing on a line of its own. This binding accounts for what the caller applies when it runs the agent. A custom tool and an agent it lists each need a binding of their own",
                 ),
                 // An agent that a called agent lists. A caller that runs the
                 // called agent runs this one too, and says so with a binding.
@@ -2002,11 +2014,12 @@ impl<'a> Mapper<'a> {
     /// caller or the harness runs it.
     ///
     /// For an agent the caller runs, its custom tools and the agents it lists
-    /// each need a binding of their own. For an agent the harness runs, the
-    /// turn limit and the skill folders its entry carries are mapped. NeMo
-    /// Fabric configures one agent, so it applies nothing else a called agent
-    /// declares and compares none of it with a fact. Each such thing keeps a
-    /// line, and neither a binding nor an entry accounts for it.
+    /// each need a binding of their own, and the agent's own binding accounts
+    /// for the rest of what the caller applies. For an agent the harness
+    /// runs, the turn limit and the skill folders its entry carries are
+    /// mapped. NeMo Fabric configures one agent, so it applies nothing else a
+    /// called agent declares and compares none of it with a fact. Each such
+    /// thing keeps a line.
     fn declared_by_called_agent(&mut self, below: &Below<'_, 'a>) -> Result<()> {
         let reading = self.reading;
         let called = below.called;
@@ -2027,8 +2040,8 @@ impl<'a> Mapper<'a> {
             // A caller that runs the agent supplies its tools. An entry the
             // harness gets has no place for one.
             let item = match below.run_by {
-                RunBy::Caller if self.evaluate => self.custom_tool(item, &called.place, name),
-                RunBy::Caller => item,
+                RunBy::Caller(_) if self.evaluate => self.custom_tool(item, &called.place, name),
+                RunBy::Caller(_) => item,
                 RunBy::Harness(_) => self.not_applied(item, below.run_by),
             };
             self.items.push(item);
@@ -2101,22 +2114,51 @@ impl<'a> Mapper<'a> {
         });
     }
 
-    /// A thing of a called agent that NeMo Fabric has no place for.
+    /// A thing of a called agent that NeMo Fabric has no place for. The
+    /// caller that bound the agent runs it and applies this, so the agent's
+    /// binding accounts for the line. A harness gets no such thing.
     fn not_applied(&self, item: DeclaredItem, run_by: &RunBy) -> DeclaredItem {
         if !self.evaluate {
             return item;
         }
-        item.not_mapped(
-            MappingGap::NoFabricField,
-            match run_by {
-                RunBy::Caller => {
-                    "NeMo Fabric configures one agent and applies nothing a called agent declares. The caller that runs the agent has to apply this, and no binding accounts for it"
-                }
-                RunBy::Harness(_) => {
-                    "the entry an adapter gets for a called agent has no place for this, so the harness does not get it"
-                }
-            },
-        )
+        match run_by {
+            RunBy::Caller(key) => item.accounted_for(key),
+            RunBy::Harness(_) => item.not_mapped(
+                MappingGap::NoFabricField,
+                "the entry an adapter gets for a called agent has no place for this, so the harness does not get it",
+            ),
+        }
+    }
+
+    /// Why the caller cannot be handed a part its called agent states: the
+    /// lock leaves it out, has no entry for it, or its content is not
+    /// verified in the package. A binding accounts for none of these.
+    fn called_part_gap(
+        &self,
+        called: &CalledAgent,
+        field: PartField,
+        name: &str,
+    ) -> Option<(MappingGap, &'static str)> {
+        let (part, left_out) = self.called_lookup(called, field, name);
+        match part.map(|part| part.integrity) {
+            _ if left_out => Some((
+                MappingGap::NotResolved,
+                "the lock leaves this optional reference out",
+            )),
+            None => Some((
+                MappingGap::NotResolved,
+                "the lock has no entry for this reference",
+            )),
+            Some(Integrity::Absent | Integrity::NotChecked) => Some((
+                MappingGap::ContentAbsent,
+                "the content is pinned and was not verified in the package. The binding of the agent accounts for no content that is not here",
+            )),
+            Some(Integrity::NotVerifiable) => Some((
+                MappingGap::ContentNotVerifiable,
+                "the content is pinned by an artifact digest that cannot be worked out from files. The binding of the agent accounts for no content that was not verified",
+            )),
+            Some(Integrity::Verified | Integrity::Pointer) => None,
+        }
     }
 
     /// The default model of a called agent and its settings. As for the agent
@@ -2202,15 +2244,27 @@ impl<'a> Mapper<'a> {
                     }
                 }
                 Some((Err((gap, reason)), _)) => item.not_mapped(*gap, reason.clone()),
-                None => self.not_applied(item, below.run_by),
+                None => {
+                    let gap = match (below.run_by, part_field) {
+                        (RunBy::Caller(_), Some(part_field)) if self.evaluate => {
+                            self.called_part_gap(below.called, part_field, name)
+                        }
+                        _ => None,
+                    };
+                    match gap {
+                        Some((gap, reason)) => item.not_mapped(gap, reason),
+                        None => self.not_applied(item, below.run_by),
+                    }
+                }
             };
             self.items.push(item);
-            // No entry an adapter gets carries the values, whoever runs the agent.
+            // No entry an adapter gets carries the values. A caller that runs
+            // the agent hands them over itself.
             self.items.extend(values.map(|values| match below.run_by {
                 RunBy::Harness(_) => {
                     values.not_mapped(MappingGap::NoFabricField, SKILL_VALUES_NOT_HANDED)
                 }
-                RunBy::Caller => self.not_applied(values, below.run_by),
+                RunBy::Caller(_) => self.not_applied(values, below.run_by),
             }));
         }
     }
@@ -2283,7 +2337,7 @@ impl<'a> Mapper<'a> {
             item.reason = line.reason;
             if self.evaluate {
                 item = item.unchecked(match below.run_by {
-                    RunBy::Caller => {
+                    RunBy::Caller(_) => {
                         "the loader has no fact about where the caller runs this agent or which model runs it"
                     }
                     RunBy::Harness(_) => {
@@ -2428,8 +2482,8 @@ fn stated_by_text(stated_by: StatedBy) -> &'static str {
 
 /// Who runs a called agent whose document is in the package.
 enum RunBy {
-    /// The caller, which gave a binding for it.
-    Caller,
+    /// The caller, which gave a binding for it under this key.
+    Caller(String),
     /// The harness, which gets an entry for it from the adapter.
     Harness(CalledEntry),
 }
@@ -4854,10 +4908,16 @@ mod tests {
         assert_eq!(reviewer.status, DeclaredStatus::Bound);
         assert_eq!(reviewer.bound_to.as_deref(), Some("studio.agents:reviewer"));
         assert!(reviewer.mapped_to.is_empty());
-        // The caller applies what its agent declares: nothing of it is mapped.
-        assert_eq!(
-            item(&mapped, "agent:/agents/reviewer/limits/max_turns").status,
-            DeclaredStatus::NotMapped
+        // The caller applies what its agent declares: nothing of it is
+        // mapped, and the agent's binding accounts for it.
+        let turns = item(&mapped, "agent:/agents/reviewer/limits/max_turns");
+        assert_eq!(turns.status, DeclaredStatus::Bound);
+        assert_eq!(turns.bound_to, None);
+        assert!(turns.mapped_to.is_empty());
+        let detail = turns.detail.as_deref().expect("a detail");
+        assert!(
+            detail.starts_with("accounted for by the `agents.reviewer` binding"),
+            "{detail}"
         );
         let agents = mapped.config.extensions[AGENTS_KEY]
             .as_object()
@@ -4945,15 +5005,21 @@ mod tests {
     }
 
     #[test]
-    fn the_values_on_a_called_agents_skill_have_a_line_that_stops_a_load() {
+    fn the_values_on_a_called_agents_skill_have_a_line_that_stops_a_load_the_harness_runs() {
         let (_package, reading) = reviewer_with_checklist(
             "called-values",
             json!({"source": "./skills/checklist", "variables": {"strictness": "high"}}),
         );
         let values = "agent:/agents/reviewer/skills/checklist/variables";
-        // The harness runs the reviewer, then the caller does.
+        // The harness runs the reviewer, then the caller does. The caller
+        // hands the values over itself, and its binding accounts for them.
         for options in [AgentPackageOptions::default(), bind_reviewer()] {
             let handed = options.bindings.is_empty();
+            let status = if handed {
+                DeclaredStatus::NotMapped
+            } else {
+                DeclaredStatus::Bound
+            };
 
             let mut mapped = map_with(
                 &reading,
@@ -4965,8 +5031,8 @@ mod tests {
             let line = item(&mapped, values);
             assert_eq!(line.kind, DeclaredKind::PartValues, "{handed}");
             assert_eq!(line.stated_by, StatedBy::CalledAgent);
-            assert_eq!(line.status, DeclaredStatus::NotMapped, "{handed}");
-            assert_eq!(line.gap, Some(MappingGap::NoFabricField));
+            assert_eq!(line.status, status, "{handed}");
+            assert_eq!(line.gap, handed.then_some(MappingGap::NoFabricField));
             assert_eq!(line.address.as_deref(), Some(CHECKLIST));
             assert!(line.required);
             // The folder reaches the adapter, and the values do not.
@@ -4975,12 +5041,12 @@ mod tests {
                 if handed {
                     DeclaredStatus::Mapped
                 } else {
-                    DeclaredStatus::NotMapped
+                    DeclaredStatus::Bound
                 }
             );
             let (outcome, stopped) = stopped_by(&mut mapped);
-            assert_eq!(outcome, PackageOutcome::Stopped);
-            assert!(stopped.contains(&values.to_string()), "{stopped:?}");
+            assert_eq!(outcome == PackageOutcome::Stopped, handed, "{stopped:?}");
+            assert_eq!(stopped.contains(&values.to_string()), handed, "{stopped:?}");
         }
     }
 

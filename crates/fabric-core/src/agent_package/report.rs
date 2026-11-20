@@ -241,7 +241,9 @@ pub enum DeclaredStatus {
     NotMapped,
     /// A custom tool or a called agent the caller supplies. `bound_to` names
     /// the caller's target. Nothing was written into the config, and it does
-    /// not show that the target exists.
+    /// not show that the target exists. Also a thing that a called agent the
+    /// caller bound declares for its own run: the caller applies it, the
+    /// line has no `bound_to`, and `detail` names the agent's binding.
     Bound,
     /// Nothing here could confirm it.
     CouldNotBeChecked,
