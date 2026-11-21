@@ -1010,6 +1010,18 @@ class Fabric:
         if problems:
             raise sandbox_start._unmet(problems, details={"policy": policy_source})
         settings.pop("policy_file", None)
+        hooks_url = settings.pop("guardrails_url", None)
+        if hooks_url:
+            mapped = sandbox_start.with_guardrails_url(mapped, str(hooks_url))
+            mapped = _with_guardrails_identity(mapped, report)
+            reachable = sandbox_start.policy_names_endpoint(policy, str(hooks_url))
+            if not reachable:
+                raise sandbox_start._unmet(
+                    [
+                        f"the sandbox policy has no network entry for the Guardrails hooks server {hooks_url}; "
+                        "name that host and port in a network policy, and nothing wider"
+                    ]
+                )
         package_path = settings.pop("package_path", None)
         if package_path:
             mapped = FabricConfig.model_validate(

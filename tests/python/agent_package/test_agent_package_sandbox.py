@@ -229,3 +229,53 @@ def test_a_credential_is_never_given_to_the_sandbox_as_a_value(monkeypatch):
     text = " | ".join(sandbox_start.preflight(block))
     assert "AWS_SECRET_ACCESS_KEY" in text and "MY_API_KEY" in text and "settings.providers" in text
     assert "AWS_REGION" not in text and "AWS_BEARER_TOKEN_BEDROCK" not in text
+
+
+POLICY_WITH_HOOKS = """network_policies:
+  guardrails_hooks:
+    endpoints:
+      - host: "172.17.0.1"
+        port: 8100
+"""
+
+
+def test_the_policy_must_name_the_hooks_server_endpoint():
+    assert sandbox_start.policy_names_endpoint(POLICY_WITH_HOOKS, "http://172.17.0.1:8100")
+    assert not sandbox_start.policy_names_endpoint(POLICY_WITH_HOOKS, "http://172.17.0.1:9000")
+    assert not sandbox_start.policy_names_endpoint(POLICY_WITH_HOOKS, "http://10.0.0.5:8100")
+    assert not sandbox_start.policy_names_endpoint(None, "http://172.17.0.1:8100")
+
+
+async def test_the_sandbox_start_points_the_tool_call_check_at_the_named_server(
+    sandbox_client, package_dir, shim_config, hermes_shim_agent_dir
+):
+    client, _, _ = sandbox_client
+    block = {**ENVIRONMENT, "settings": {**ENVIRONMENT["settings"], "policy_yaml": POLICY_WITH_HOOKS,
+                                         "guardrails_url": "http://172.17.0.1:8100"}}
+    # the shim harness has no nemo_guardrails setting; the helper adds the url and the identity
+    await client.start_agent_package(
+        package_dir, shim_config, base_dir=hermes_shim_agent_dir,
+        options={"variables": {"timeout": 300}}, environment=block,
+    )
+    sent = client.start_runtime_in.await_args.args[0]
+    setting = sent.harness.settings["nemo_guardrails"]
+    assert setting["url"] == "http://172.17.0.1:8100"
+    assert setting["agent_name"] and setting["agent_digest"].startswith("sha256:")
+    prepared = client.prepare_environment.await_args.args[0].environment
+    assert "guardrails_url" not in prepared.settings
+
+
+async def test_a_policy_without_the_hooks_endpoint_stops_before_a_sandbox_is_made(
+    sandbox_client, package_dir, shim_config, hermes_shim_agent_dir
+):
+    client, _, _ = sandbox_client
+    block = {**ENVIRONMENT, "settings": {**ENVIRONMENT["settings"], "policy_yaml": "version: 1\n",
+                                         "guardrails_url": "http://172.17.0.1:8100"}}
+    with pytest.raises(FabricConfigError) as caught:
+        await client.start_agent_package(
+            package_dir, shim_config, base_dir=hermes_shim_agent_dir,
+            options={"variables": {"timeout": 300}}, environment=block,
+        )
+    assert caught.value.code == "sandbox_requirements_unmet"
+    assert "172.17.0.1:8100" in str(caught.value)
+    client.prepare_environment.assert_not_awaited()

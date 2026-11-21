@@ -226,3 +226,32 @@ def rewrite_package_paths(value: Any, host_dir: str, sandbox_dir: str) -> Any:
     if isinstance(value, dict):
         return {key: rewrite_package_paths(item, host_dir, sandbox_dir) for key, item in value.items()}
     return value
+
+
+def with_guardrails_url(config: Any, url: str) -> Any:
+    """The mapped config with the harness's ``nemo_guardrails`` url set to ``url``.
+
+    The harness asks that server about each tool call. Inside a sandbox the
+    host's loopback address is not reachable, so the caller names an address
+    the sandbox can reach, in ``environment.settings.guardrails_url``.
+    """
+
+    harness = config.harness
+    if harness is None:
+        raise _unmet(["a harness in the config: environment.settings.guardrails_url sets its tool-call check"])
+    current = harness.settings.get("nemo_guardrails")
+    setting = {**(current if isinstance(current, Mapping) else {}), "url": url}
+    settings = {**harness.settings, "nemo_guardrails": setting}
+    return config.model_copy(update={"harness": harness.model_copy(update={"settings": settings})})
+
+
+def policy_names_endpoint(policy: str | None, url: str) -> bool:
+    """Whether the policy text names the host and port of ``url`` as a network endpoint."""
+
+    if not policy:
+        return False
+    parsed = urlparse(url)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    return bool(parsed.hostname) and bool(
+        re.search(rf"host:\s*[\"']?{re.escape(parsed.hostname)}[\"']?\s*\n\s*port:\s*{port}\b", policy)
+    )
