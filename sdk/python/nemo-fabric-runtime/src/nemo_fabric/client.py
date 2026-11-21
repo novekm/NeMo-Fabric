@@ -1039,7 +1039,7 @@ class Fabric:
         )
         handle = await self.prepare_environment(config, base_dir=base_dir)
         try:
-            deadline = time.monotonic() + 120
+            deadline = time.monotonic() + 240
             last: Any = None
             while True:
                 try:
@@ -1054,7 +1054,7 @@ class Fabric:
                 if time.monotonic() >= deadline:
                     raise FabricRuntimeError(
                         "The sandbox was created but the Fabric server inside it never passed "
-                        f"its check in 120 seconds (last: {last}). "
+                        f"its check in 240 seconds (last: {last}). "
                         + sandbox_start.start_failure_hint(block),
                         stage="sandbox_server_check",
                     )
