@@ -6480,6 +6480,7 @@ for line in sys.stdin:
             "invocation_id": invocation["runtime_context"]["invocation_id"],
             "request_id": invocation["runtime_context"]["request_id"],
             "normalized_env": os.environ.get("FABRIC_NORMALIZED_ENV"),
+            "host_env_names": sorted(os.environ),
             "context_env": invocation["runtime_context"]["environment"].get("env", {}),
             "deadline_millis": invocation["runtime_context"].get("deadline_millis"),
             "state_dir": invocation["runtime_context"].get("state_dir"),
@@ -9221,6 +9222,49 @@ else:
         let plan = resolve_run_plan_from_config(config, ResolveContext::new(&root))
             .expect("resolve local-host plan with env_names");
         (root, plan)
+    }
+
+    fn host_env_names_with_inherit_off(env_names: &[&str]) -> Vec<String> {
+        let (root, plan) = local_host_plan("success");
+        let mut config = plan.config;
+        let environment = config.environment.as_mut().expect("environment");
+        environment.env_names = env_names.iter().map(|name| name.to_string()).collect();
+        environment
+            .settings
+            .insert("inherit_env".into(), Value::Bool(false));
+        let plan =
+            resolve_run_plan_from_config(config, ResolveContext::new(&root)).expect("resolve plan");
+        let runtime = start_runtime(&plan).expect("start local host");
+        let result = invoke_runtime(&plan, &runtime, RunRequest::text("env")).expect("invocation");
+        stop_runtime(&plan, &runtime).expect("stop");
+        let _ = fs::remove_dir_all(root);
+        serde_json::from_value(result.output["host_env_names"].clone()).expect("names")
+    }
+
+    #[test]
+    fn inherit_env_false_hides_parent_variables_from_a_lead_and_a_called_agent() {
+        // Harmless markers; only the names are compared.
+        // SAFETY: names are unique to this test and nothing else reads them.
+        unsafe {
+            std::env::set_var("FABRIC_TEST_PARENT_MARKER", "marker-not-a-secret");
+            std::env::set_var("AWS_SECRET_ACCESS_KEY", "fake-not-a-secret");
+            std::env::set_var("FABRIC_TEST_DECLARED_NAME", "declared-value");
+        }
+        // The lead and an agent it calls each start their own host from their own plan.
+        let lead = host_env_names_with_inherit_off(&["FABRIC_TEST_DECLARED_NAME"]);
+        let called = host_env_names_with_inherit_off(&[]);
+        for (who, names) in [("lead", &lead), ("called agent", &called)] {
+            assert!(
+                !names.iter().any(|n| n == "FABRIC_TEST_PARENT_MARKER"),
+                "{who}"
+            );
+            assert!(!names.iter().any(|n| n == "AWS_SECRET_ACCESS_KEY"), "{who}");
+            for own in ["FABRIC_RUNTIME_ID", "FABRIC_HOME", "PATH"] {
+                assert!(names.iter().any(|n| n == own), "{who} lacks {own}");
+            }
+        }
+        assert!(lead.iter().any(|n| n == "FABRIC_TEST_DECLARED_NAME"));
+        assert!(!called.iter().any(|n| n == "FABRIC_TEST_DECLARED_NAME"));
     }
 
     #[test]
