@@ -130,8 +130,14 @@ def preflight(environment: Mapping[str, Any], *, tcp_timeout: float = 3.0) -> li
             f"{PROVIDER_BINARY} is not on PATH"
         )
     settings = environment.get("settings") or {}
-    if not settings.get("image"):
+    image = str(settings.get("image") or "")
+    if not image:
         problems.append("environment.settings.image: the sandbox image, by digest or local image id")
+    elif not (image.startswith("sha256:") or "@sha256:" in image):
+        problems.append(
+            f"environment.settings.image {image!r}: must be pinned by an OCI '@sha256:' digest "
+            "or a local Docker 'sha256:' image id"
+        )
     gateway = (environment.get("connection") or {}).get("gateway")
     if not gateway:
         problems.append("environment.connection.gateway: the OpenShell gateway address")
@@ -167,3 +173,24 @@ def start_failure_hint(environment: Mapping[str, Any]) -> str:
             "A python adapter needs ADAPTER_PYTHON (the image's interpreter) in environment.env."
         )
     return " ".join(notes)
+
+
+def rewrite_package_paths(value: Any, host_dir: str, sandbox_dir: str) -> Any:
+    """Replace the package folder's host path with its path in the sandbox, in every string.
+
+    The package is loaded and checked on the host, so the mapped config names
+    host paths (a skill folder, for one). The sandbox holds the same folder at
+    another path, named by ``environment.settings.package_path``.
+    """
+
+    host_dir = host_dir.rstrip("/")
+    sandbox_dir = sandbox_dir.rstrip("/")
+    if isinstance(value, str):
+        if value == host_dir or value.startswith(host_dir + "/"):
+            return sandbox_dir + value[len(host_dir):]
+        return value
+    if isinstance(value, list):
+        return [rewrite_package_paths(item, host_dir, sandbox_dir) for item in value]
+    if isinstance(value, dict):
+        return {key: rewrite_package_paths(item, host_dir, sandbox_dir) for key, item in value.items()}
+    return value

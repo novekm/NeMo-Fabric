@@ -1010,6 +1010,15 @@ class Fabric:
         if problems:
             raise sandbox_start._unmet(problems, details={"policy": policy_source})
         settings.pop("policy_file", None)
+        package_path = settings.pop("package_path", None)
+        if package_path:
+            mapped = FabricConfig.model_validate(
+                sandbox_start.rewrite_package_paths(
+                    mapped.model_dump(mode="json", exclude_none=True),
+                    str(report.package_dir),
+                    str(package_path),
+                )
+            )
         if policy is not None:
             settings["policy_yaml"] = policy
         block["settings"] = settings

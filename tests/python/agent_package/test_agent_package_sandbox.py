@@ -14,7 +14,7 @@ from nemo_fabric import Fabric, FabricConfigError, FabricRuntimeError, RuntimeSt
 ENVIRONMENT = {
     "provider": "openshell",
     "connection": {"gateway": "http://127.0.0.1:18080"},
-    "settings": {"image": "sbx:1", "command": ["fabric-agent-ctl", "serve"]},
+    "settings": {"image": "sha256:" + "0" * 64, "command": ["fabric-agent-ctl", "serve"]},
     "env": {"ADAPTER_PYTHON": "/opt/fabric/bin/python"},
 }
 
@@ -76,9 +76,17 @@ def test_preflight_names_each_missing_thing(monkeypatch):
 def test_preflight_names_an_unreachable_gateway(monkeypatch):
     monkeypatch.setattr(sandbox_start, "provider_binary", lambda: "/bin/true")
     problems = sandbox_start.preflight(
-        {"settings": {"image": "x"}, "connection": {"gateway": "http://127.0.0.1:1"}}
+        {"settings": {"image": "sha256:" + "0" * 64}, "connection": {"gateway": "http://127.0.0.1:1"}}
     )
     assert len(problems) == 1 and "does not answer" in problems[0]
+
+
+def test_an_unpinned_image_is_named(monkeypatch):
+    monkeypatch.setattr(sandbox_start, "provider_binary", lambda: "/bin/true")
+    problems = sandbox_start.preflight(
+        {"settings": {"image": "sbx:1"}, "connection": {"gateway": "http://127.0.0.1:1"}}
+    )
+    assert any("pinned" in problem and "sbx:1" in problem for problem in problems)
 
 
 def test_the_environment_must_be_the_openshell_provider():
@@ -197,3 +205,11 @@ async def test_stopping_the_runtime_releases_the_sandbox_it_owns(
 
     owner.release_environment.assert_awaited_once_with(handle)
     assert runtime.owned_environment is None
+
+
+def test_package_paths_are_rewritten_for_the_sandbox():
+    config = {"skills": {"paths": ["/host/pkg/skills/a", "/host/pkg"]}, "x": ["/host/pkgs/b", 3]}
+    assert sandbox_start.rewrite_package_paths(config, "/host/pkg", "/opt/agent/package") == {
+        "skills": {"paths": ["/opt/agent/package/skills/a", "/opt/agent/package"]},
+        "x": ["/host/pkgs/b", 3],
+    }
