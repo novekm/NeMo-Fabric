@@ -270,6 +270,14 @@ def test_nothing_below_an_optional_called_agent_stops_a_load(
         "agent:/agents/reviewer/limits/max_total_tokens",
         "agent:/agents/reviewer/tools/0",
     )
+    if bindings:
+        # The caller that binds the agent runs it and accounts for what it declares.
+        assert required.outcome == "ready"
+        assert optional.outcome == "ready"
+        for item_id in below:
+            assert declared(required, item_id)["status"] == "bound"
+            assert declared(optional, item_id)["status"] == "bound"
+        return
     assert required.outcome == "stopped"
     assert required.stopped_by == below
     assert optional.outcome == "ready"
