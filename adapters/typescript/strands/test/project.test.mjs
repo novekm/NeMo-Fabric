@@ -175,3 +175,19 @@ test("settings accept a Cedar policy and a Guardrails URL and refuse anything el
     assert.throws(() => selectSettings({ harness: { settings } }), (e) => e.code === "strands_settings_invalid");
   }
 });
+
+test("bedrock_http_version 1.1 reaches the spec, and only a Bedrock model gets the HTTP/1.1 handler", async (t) => {
+  const dir = await folder(t);
+  assert.equal(selectSettings({ harness: { settings: { bedrock_http_version: "1.1" } } }).bedrockHttp1, true);
+  assert.equal(selectSettings({ harness: { settings: { bedrock_http_version: "2" } } }).bedrockHttp1, undefined);
+  assert.throws(() => selectSettings({ harness: { settings: { bedrock_http_version: "3" } } }), (e) => e.code === "strands_settings_invalid");
+  const on = await buildSpec({ baseDir: dir, config: {} }, parts({ bedrockHttp1: true }));
+  assert.equal(on.bedrockHttp1, true);
+  assert.equal((await buildSpec({ baseDir: dir, config: {} }, parts())).bedrockHttp1, undefined);
+  const agent = await writeProject(join(dir, "project"), on, undefined);
+  const source = await readFile(agent, "utf8");
+  assert.match(source, /spec\.bedrockHttp1 !== true/u);
+  assert.match(source, /new BedrockModel\(\{ modelId: bare, clientConfig: \{ requestHandler: new NodeHttpHandler\(\) \} \}/u);
+  // a provider-prefixed model that is not Bedrock keeps its name
+  assert.match(source, /if \(bare\.includes\('\/'\)\) return name/u);
+});

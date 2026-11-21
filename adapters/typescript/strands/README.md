@@ -100,6 +100,7 @@ Query the endpoint's model catalog for its served ID. Strands does not provide a
 | `builtin_tools` | `shell`, `read`, `write`, `edit` | Select from these tools and `web_fetch`; an empty list disables these tools. |
 | `max_invocations` | `100` | Maximum dispatched invocations in one conversation, from 1 to 10,000. Start a new runtime when exhausted; history is not silently reset. |
 | `insecure_http_model_hosts` | `[]` | Explicit hostnames or IPs allowed for HTTP model endpoints outside loopback. |
+| `bedrock_http_version` | `"2"` | `"1.1"` builds a Bedrock model with the AWS SDK's HTTP/1.1 request handler. The SDK's Bedrock client speaks HTTP/2 only, so a TLS-inspecting egress proxy that offers no HTTP/2 (an OpenShell sandbox's) refuses it with `no application protocol`. The adapter also passes `NODE_EXTRA_CA_CERTS` to the CLI so Node trusts that proxy's certificate authority. |
 
 Skills come from NeMo Fabric's normalized `skills.paths`. Each path is one skill folder that holds `SKILL.md`, and the adapter passes them to the CLI as `--skills`. With no paths, skills are off and the CLI's own skill discovery stays disabled. A path that is missing or holds no `SKILL.md` fails startup with `strands_skill_invalid`.
 

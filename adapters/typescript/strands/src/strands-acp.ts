@@ -331,6 +331,7 @@ export class StrandsAcpSessionFactory implements StrandsSessionFactory {
         skills,
         guardrails: settings.guardrails,
         trace: settings.traceFile,
+        bedrockHttp1: settings.bedrockHttp1,
       });
       const cedar = await cedarText(
         input.config,
