@@ -97,6 +97,8 @@ const INHERITED_ENVIRONMENT_NAMES = [
   "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
   "AWS_EC2_METADATA_DISABLED",
   "AWS_BEARER_TOKEN_BEDROCK",
+  // A CA bundle path, not a secret: Node trusts a TLS-inspecting egress proxy (such as an OpenShell sandbox's) only through it.
+  "NODE_EXTRA_CA_CERTS",
 ];
 
 function childEnvironment(input: AdapterStartInput): NodeJS.ProcessEnv {
