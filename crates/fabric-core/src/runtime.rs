@@ -4424,6 +4424,66 @@ fn local_host_command(plan: &RunPlan, runtime: &RuntimeHandle) -> Result<(Comman
     }
 }
 
+/// Variables a local adapter host keeps when `environment.settings.inherit_env`
+/// is `false`. None of them carries a credential. Named variables
+/// (`environment.env_names`) and `environment.env` are added afterwards.
+const LOCAL_HOST_BASE_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "VIRTUAL_ENV",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONNOUSERSITE",
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONHASHSEED",
+    "PYTHONUNBUFFERED",
+    "PYTHONUTF8",
+    "PYTHONIOENCODING",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "SYSTEMROOT",
+    "SystemRoot",
+];
+
+/// Returns `false` only when the plan sets `environment.settings.inherit_env`
+/// to `false`; the default keeps the whole parent environment.
+fn local_host_inherits_environment(plan: &RunPlan) -> bool {
+    plan.environment_plan
+        .as_ref()
+        .and_then(|environment| environment.settings.get("inherit_env"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// Starts the host from an empty environment plus the base allowlist when the
+/// plan turns inheritance off. Call before adding any other variable.
+fn apply_local_host_environment(command: &mut Command, plan: &RunPlan) {
+    if local_host_inherits_environment(plan) {
+        return;
+    }
+    command.env_clear();
+    for name in LOCAL_HOST_BASE_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+}
+
 fn process_local_host_command(
     plan: &RunPlan,
     runtime: &RuntimeHandle,
@@ -4441,6 +4501,7 @@ fn process_local_host_command(
         .or_else(|| runtime.environment.workspace.clone())
         .unwrap_or_else(|| plan.base_dir.clone());
     let mut command = Command::new(&command_path);
+    apply_local_host_environment(&mut command, plan);
     command
         .args(&command_args)
         .current_dir(cwd)
@@ -4463,6 +4524,7 @@ fn python_local_host_command(plan: &RunPlan, runtime: &RuntimeHandle) -> Result<
         .or_else(|| runtime.environment.workspace.clone())
         .unwrap_or_else(|| plan.base_dir.clone());
     let mut command = Command::new(&python);
+    apply_local_host_environment(&mut command, plan);
     command
         .arg("-m")
         .arg(&settings.module)
@@ -9159,6 +9221,43 @@ else:
         let plan = resolve_run_plan_from_config(config, ResolveContext::new(&root))
             .expect("resolve local-host plan with env_names");
         (root, plan)
+    }
+
+    #[test]
+    fn inherit_env_false_clears_the_host_environment_but_keeps_the_base_allowlist() {
+        let (root, plan) = local_host_plan_with_env_name("PATH");
+        let mut inheriting = Command::new("true");
+        apply_local_host_environment(&mut inheriting, &plan);
+        assert!(inheriting.get_envs().next().is_none());
+
+        let mut config = plan.config.clone();
+        config
+            .environment
+            .as_mut()
+            .expect("environment")
+            .settings
+            .insert("inherit_env".into(), Value::Bool(false));
+        let plan = resolve_run_plan_from_config(config, ResolveContext::new(&root))
+            .expect("resolve plan with inherit_env false");
+        let mut command = Command::new("true");
+        apply_local_host_environment(&mut command, &plan);
+        let kept: Vec<String> = command
+            .get_envs()
+            .filter_map(|(name, value)| value.map(|_| name.to_string_lossy().into_owned()))
+            .collect();
+        assert!(
+            kept.iter()
+                .all(|name| LOCAL_HOST_BASE_ENV.contains(&name.as_str()))
+        );
+        assert!(kept.iter().any(|name| name == "PATH"));
+        // get_envs omits unset inherited values, so a cleared command is the
+        // only way a name outside the allowlist is absent from the child.
+        assert!(
+            !kept
+                .iter()
+                .any(|name| name == "CARGO_HOME" || name == "AWS_SECRET_ACCESS_KEY")
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

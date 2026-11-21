@@ -2006,11 +2006,7 @@ impl<'a> Mapper<'a> {
             entry.tools.insert(builtin.to_string(), kept);
         }
         // The agent's own time limit.
-        if let Some(seconds) = called
-            .limits
-            .get("timeout_seconds")
-            .and_then(whole_number)
-        {
+        if let Some(seconds) = called.limits.get("timeout_seconds").and_then(whole_number) {
             let mut with = members.clone();
             with.insert("timeout_seconds".to_string(), Value::from(seconds));
             let kept = offer(self, &with).map(|()| format!("{AGENTS_KEY}.{name}.timeout_seconds"));
@@ -4991,7 +4987,10 @@ mod tests {
             .detail
             .clone()
             .expect("a detail");
-        assert!(detail.contains("its model, its timeout, 1 connector(s)"), "{detail}");
+        assert!(
+            detail.contains("its model, its timeout, 1 connector(s)"),
+            "{detail}"
+        );
         assert_eq!(words.is_empty(), false);
 
         // An adapter whose schema refuses the model says so and does not stop the load.
@@ -5015,9 +5014,11 @@ mod tests {
             "{:?}",
             model.detail
         );
-        assert!(mapped.config.extensions[AGENTS_KEY]["captioner"]
-            .get("model")
-            .is_none());
+        assert!(
+            mapped.config.extensions[AGENTS_KEY]["captioner"]
+                .get("model")
+                .is_none()
+        );
     }
 
     #[test]
