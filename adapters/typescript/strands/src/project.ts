@@ -69,8 +69,6 @@ export interface ProjectSpec {
   guardrails?: GuardrailsSetting;
   /** A file that gets one JSON line for each tool call and model call of every agent. */
   trace?: string;
-  /** Build Bedrock models with the HTTP/1.1 request handler. */
-  bedrockHttp1?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -357,22 +355,10 @@ export class FabricGovernance extends InterventionHandler {
 `;
 
 const AGENT_TS = `import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { createHarness } from '@strands-agents/harness'
-import { BedrockModel } from '@strands-agents/sdk'
 import { FabricGovernance } from './governance.ts'
 
 const spec = JSON.parse(readFileSync(new URL('../spec.json', import.meta.url), 'utf8'))
-
-// The AWS SDK's Bedrock client speaks HTTP/2 only. A TLS-inspecting egress proxy that offers no HTTP/2 refuses it,
-// so with the bedrock_http_version setting "1.1" a Bedrock model is built with the SDK's HTTP/1.1 handler.
-function modelFor(name?: string): unknown {
-  if (name === undefined || spec.bedrockHttp1 !== true) return name
-  const bare = name.startsWith('bedrock/') ? name.slice('bedrock/'.length) : name
-  if (bare.includes('/')) return name
-  const { NodeHttpHandler } = createRequire(import.meta.resolve('@strands-agents/sdk'))('@smithy/node-http-handler')
-  return new BedrockModel({ modelId: bare, clientConfig: { requestHandler: new NodeHttpHandler() } } as any)
-}
 
 function interventions(agent: string, maxTurns?: number): unknown[] {
   const list: unknown[] = []
@@ -390,7 +376,7 @@ for (const member of spec.members) {
     name: member.name,
     description: member.description,
     instructions: member.instructions,
-    ...(member.model ? { model: modelFor(member.model) } : {}),
+    ...(member.model ? { model: member.model } : {}),
     builtinTools: member.builtinTools,
     skills: member.skills.length > 0 ? member.skills : false,
     mcpServers: member.mcpServers,
@@ -406,7 +392,7 @@ for (const member of spec.members) {
 export const agent = await createHarness({
   name: spec.lead.name,
   ...(spec.lead.instructions ? { instructions: spec.lead.instructions } : {}),
-  ...(spec.lead.model ? { model: modelFor(spec.lead.model) } : {}),
+  ...(spec.lead.model ? { model: spec.lead.model } : {}),
   builtinTools: spec.lead.builtinTools,
   skills: spec.lead.skills.length > 0 ? spec.lead.skills : false,
   tools: members,
@@ -441,7 +427,6 @@ export async function buildSpec(
     skills: string[];
     guardrails: GuardrailsSetting | undefined;
     trace?: string | undefined;
-    bedrockHttp1?: boolean | undefined;
   },
 ): Promise<ProjectSpec> {
   const members = await calledAgents(input.config, input.baseDir);
@@ -458,6 +443,5 @@ export async function buildSpec(
     members,
     ...(parts.guardrails === undefined ? {} : { guardrails: parts.guardrails }),
     ...(parts.trace === undefined ? {} : { trace: parts.trace }),
-    ...(parts.bedrockHttp1 ? { bedrockHttp1: true } : {}),
   };
 }
