@@ -39,6 +39,9 @@ export interface KiroSessionFactory {
   create(input: AdapterStartInput): Promise<KiroSessionHandle>;
 }
 
+/** How many times a session is started when Kiro does not yet advertise the model list. */
+const MODEL_LIST_ATTEMPTS = 4;
+
 const INHERITED_ENVIRONMENT_NAMES = new Set([
   "APPDATA", "COMSPEC", "ComSpec", "HOME", "HTTP_PROXY", "HTTPS_PROXY", "KIRO_API_KEY", "KIRO_HOME", "LANG",
   "LC_ALL", "LC_CTYPE", "LOCALAPPDATA", "NO_COLOR", "NO_PROXY", "PATH", "PATHEXT", "Path", "PathExt",
@@ -324,14 +327,18 @@ export class KiroAcpSessionFactory implements KiroSessionFactory {
         clientName: "nemo-fabric-kiro",
         clientVersion: "0.6.0",
       });
-      // Kiro now and then starts a session without the model list it advertises a moment later: ask once more.
-      let session: AcpSession;
-      try {
-        session = await start();
-      } catch (error) {
-        if (!(error instanceof AcpRunnerError) || error.code !== "acp_config_option_unsupported") throw error;
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        session = await start();
+      // Kiro now and then starts a session without the model list it advertises a moment later: ask again,
+      // a few times, waiting a little longer each time.
+      let session: AcpSession | undefined;
+      for (let attempt = 1; session === undefined; attempt += 1) {
+        try {
+          session = await start();
+        } catch (error) {
+          if (!(error instanceof AcpRunnerError) || error.code !== "acp_config_option_unsupported" || attempt >= MODEL_LIST_ATTEMPTS) {
+            throw error;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+        }
       }
       const advertised = session.advertisedValues("model");
       const missing = files.memberModels.filter((member) => !advertised.includes(member.model));
