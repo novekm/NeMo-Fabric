@@ -213,3 +213,19 @@ def test_package_paths_are_rewritten_for_the_sandbox():
         "skills": {"paths": ["/opt/agent/package/skills/a", "/opt/agent/package"]},
         "x": ["/host/pkgs/b", 3],
     }
+
+
+def test_a_credential_is_never_given_to_the_sandbox_as_a_value(monkeypatch):
+    monkeypatch.setattr(sandbox_start, "provider_binary", lambda: "/bin/true")
+    monkeypatch.setenv("MY_API_KEY", "not-a-secret")
+    block = {
+        "settings": {"image": "sha256:" + "0" * 64},
+        "connection": {"gateway": "http://127.0.0.1:1"},
+        "env": {"AWS_SECRET_ACCESS_KEY": "x", "AWS_REGION": "us-east-1",
+                "AWS_BEARER_TOKEN_BEDROCK": "openshell:resolve:env:v1_AWS_BEARER_TOKEN_BEDROCK"},
+        "env_names": ["MY_API_KEY"],
+    }
+    assert sandbox_start.literal_credentials(block) == ["AWS_SECRET_ACCESS_KEY", "MY_API_KEY"]
+    text = " | ".join(sandbox_start.preflight(block))
+    assert "AWS_SECRET_ACCESS_KEY" in text and "MY_API_KEY" in text and "settings.providers" in text
+    assert "AWS_REGION" not in text and "AWS_BEARER_TOKEN_BEDROCK" not in text

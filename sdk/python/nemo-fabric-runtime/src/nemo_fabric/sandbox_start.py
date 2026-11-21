@@ -12,6 +12,7 @@ OpenShell; the sandbox itself is made by the OpenShell environment provider.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 from collections.abc import Mapping
@@ -153,10 +154,41 @@ def preflight(environment: Mapping[str, Any], *, tcp_timeout: float = 3.0) -> li
                     f"the OpenShell gateway at {parsed.hostname}:{parsed.port} does not answer "
                     f"({error.strerror or type(error).__name__})"
                 )
+    for name in literal_credentials(environment):
+        problems.append(
+            f"{name}: a credential is never given to a sandbox as a value; register it in an OpenShell "
+            "provider on the gateway and name that provider in environment.settings.providers"
+        )
     for name in environment.get("env_names") or []:
         if name not in os.environ:
             problems.append(f"environment variable {name} (named in environment.env_names) is not set here")
     return problems
+
+
+_CREDENTIAL_NAME = re.compile(
+    r"(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|CREDENTIAL|BEARER|PRIVATE_?KEY)", re.IGNORECASE
+)
+_PLACEHOLDER = "openshell:resolve:"
+
+
+def literal_credentials(environment: Mapping[str, Any]) -> list[str]:
+    """Names in ``environment.env`` or ``env_names`` that look like credentials.
+
+    A sandbox never receives a credential as a value. It gets one through an
+    OpenShell provider (``settings.providers``): the sandbox holds a
+    placeholder, and the gateway's egress proxy puts the value into the
+    request. A placeholder value is accepted.
+    """
+
+    named = list((environment.get("env") or {}).items())
+    named += [(name, os.environ.get(name, "")) for name in environment.get("env_names") or []]
+    return sorted(
+        {
+            name
+            for name, value in named
+            if _CREDENTIAL_NAME.search(name) and not str(value).startswith(_PLACEHOLDER)
+        }
+    )
 
 
 def start_failure_hint(environment: Mapping[str, Any]) -> str:

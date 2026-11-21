@@ -56,6 +56,8 @@ runtime = await Fabric().start_agent_package(
 
 The sandbox policy is `environment.settings.policy_yaml` when given, else the file named by `environment.settings.policy_file` (a path on the host), else the `openshell/policy.yaml` of the package's own policy part. The package is loaded and checked on the host, so the mapped config names host paths; set `environment.settings.package_path` to where the sandbox image holds the same folder and Fabric rewrites them. The image `settings.image` must be pinned by an `@sha256:` digest or a local `sha256:` image id. A package with two such files is refused, because a sandbox takes one policy. With none, OpenShell applies its default policy.
 
+A credential never goes into the sandbox as a value. Fabric refuses a name like `AWS_SECRET_ACCESS_KEY` or `*_TOKEN` in `environment.env` or `env_names` unless its value is an OpenShell placeholder (`openshell:resolve:`). Register the credential in an OpenShell provider on the gateway and name the provider in `environment.settings.providers`: the sandbox then holds a placeholder, and the gateway's egress proxy puts the value into the request to the endpoints the provider profile names.
+
 The sandbox inherits neither the image's `ENV` nor the host's environment. Before it creates a sandbox, Fabric checks what the host can check, and raises `sandbox_requirements_unmet` naming each missing thing: the provider program, the gateway, the image, a variable named in `env_names` that is not set, or a policy file that cannot be read. The package and the checker run on the host, so the package folder must be on the host and the image must carry the adapter and the harness.
 
 ## Shared Services
