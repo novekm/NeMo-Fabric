@@ -25,6 +25,7 @@ export interface StrandsSettings {
     url: string;
     agent_name?: string;
     agent_digest?: string;
+    sandbox_name?: string;
     timeout_seconds?: number;
   };
 }
@@ -105,7 +106,7 @@ export function selectSettings(config: AgentConfig): StrandsSettings {
       !/^https?:\/\//u.test(guardrails.url) ||
       Object.keys(guardrails).some(
         (name) =>
-          !["url", "agent_name", "agent_digest", "timeout_seconds"].includes(name),
+          !["url", "agent_name", "agent_digest", "sandbox_name", "timeout_seconds"].includes(name),
       ))
   ) {
     throw new LifecycleError(

@@ -279,3 +279,34 @@ async def test_a_policy_without_the_hooks_endpoint_stops_before_a_sandbox_is_mad
     assert caught.value.code == "sandbox_requirements_unmet"
     assert "172.17.0.1:8100" in str(caught.value)
     client.prepare_environment.assert_not_awaited()
+
+
+async def test_the_runtime_reports_the_policy_digest_and_the_hook_names_the_sandbox(
+    sandbox_client, package_dir, shim_config, hermes_shim_agent_dir
+):
+    import hashlib
+
+    client, _, runtime = sandbox_client
+    block = {**ENVIRONMENT, "settings": {**ENVIRONMENT["settings"], "policy_yaml": POLICY_WITH_HOOKS,
+                                         "guardrails_url": "http://172.17.0.1:8100", "sandbox_name": "rev-test"}}
+    started = await client.start_agent_package(
+        package_dir, shim_config, base_dir=hermes_shim_agent_dir,
+        options={"variables": {"timeout": 300}}, environment=block,
+    )
+    assert started._sandbox_policy_source == "environment.settings.policy_yaml"
+    assert started._sandbox_policy_sha256 == "sha256:" + hashlib.sha256(POLICY_WITH_HOOKS.encode()).hexdigest()
+    sent = client.start_runtime_in.await_args.args[0]
+    assert sent.harness.settings["nemo_guardrails"]["sandbox_name"] == "rev-test"
+
+
+async def test_a_real_runtime_reports_the_policy_through_the_property(package_dir, shim_config, hermes_shim_agent_dir):
+    client = Fabric()
+    runtime = await client.start_agent_package(
+        package_dir, shim_config, base_dir=hermes_shim_agent_dir, options={"variables": {"timeout": 300}}
+    )
+    try:
+        assert runtime.sandbox_policy is None
+        runtime._sandbox_policy_source, runtime._sandbox_policy_sha256 = "policy_file /p.yaml", "sha256:abc"
+        assert runtime.sandbox_policy == {"source": "policy_file /p.yaml", "sha256": "sha256:abc"}
+    finally:
+        await runtime.stop()

@@ -228,7 +228,7 @@ def rewrite_package_paths(value: Any, host_dir: str, sandbox_dir: str) -> Any:
     return value
 
 
-def with_guardrails_url(config: Any, url: str) -> Any:
+def with_guardrails_url(config: Any, url: str, sandbox_name: str | None = None) -> Any:
     """The mapped config with the harness's ``nemo_guardrails`` url set to ``url``.
 
     The harness asks that server about each tool call. Inside a sandbox the
@@ -241,6 +241,8 @@ def with_guardrails_url(config: Any, url: str) -> Any:
         raise _unmet(["a harness in the config: environment.settings.guardrails_url sets its tool-call check"])
     current = harness.settings.get("nemo_guardrails")
     setting = {**(current if isinstance(current, Mapping) else {}), "url": url}
+    if sandbox_name:
+        setting["sandbox_name"] = sandbox_name
     settings = {**harness.settings, "nemo_guardrails": setting}
     return config.model_copy(update={"harness": harness.model_copy(update={"settings": settings})})
 
@@ -255,3 +257,13 @@ def policy_names_endpoint(policy: str | None, url: str) -> bool:
     return bool(parsed.hostname) and bool(
         re.search(rf"host:\s*[\"']?{re.escape(parsed.hostname)}[\"']?\s*\n\s*port:\s*{port}\b", policy)
     )
+
+
+def policy_sha256(policy: str | None) -> str | None:
+    """sha256 of the policy bytes handed to OpenShell (utf-8 text), or None when no policy is given."""
+
+    if policy is None:
+        return None
+    import hashlib
+
+    return "sha256:" + hashlib.sha256(policy.encode("utf-8")).hexdigest()

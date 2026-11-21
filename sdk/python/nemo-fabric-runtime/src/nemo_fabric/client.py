@@ -1006,13 +1006,16 @@ class Fabric:
         block.setdefault("control_location", "in_env_control")
         problems = sandbox_start.preflight(block)
         settings = dict(block.get("settings") or {})
+        if not settings.get("sandbox_name"):
+            settings["sandbox_name"] = "pkg-" + os.urandom(4).hex()
+        sandbox_name = str(settings["sandbox_name"])
         policy, policy_source = sandbox_start.resolve_policy(report, settings)
         if problems:
             raise sandbox_start._unmet(problems, details={"policy": policy_source})
         settings.pop("policy_file", None)
         hooks_url = settings.pop("guardrails_url", None)
         if hooks_url:
-            mapped = sandbox_start.with_guardrails_url(mapped, str(hooks_url))
+            mapped = sandbox_start.with_guardrails_url(mapped, str(hooks_url), sandbox_name)
             mapped = _with_guardrails_identity(mapped, report)
             reachable = sandbox_start.policy_names_endpoint(policy, str(hooks_url))
             if not reachable:
@@ -1085,6 +1088,7 @@ class Fabric:
             raise
         runtime._owned_environment = (self, handle)
         runtime._sandbox_policy_source = policy_source
+        runtime._sandbox_policy_sha256 = sandbox_start.policy_sha256(policy)
         return runtime
 
     async def prepare_environment(

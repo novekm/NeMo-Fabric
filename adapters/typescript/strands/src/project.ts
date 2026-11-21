@@ -38,6 +38,8 @@ export interface GuardrailsSetting {
   url: string;
   agent_name?: string;
   agent_digest?: string;
+  /** The sandbox the run is in, sent as x-nemo-sandbox so a decision can be joined to it. */
+  sandbox_name?: string;
   timeout_seconds?: number;
 }
 
@@ -282,7 +284,7 @@ export class FabricGovernance extends InterventionHandler {
   constructor(
     private readonly agent: string,
     private readonly maxTurns: number | undefined,
-    private readonly guardrails: { url: string; agent_name?: string; agent_digest?: string; timeout_seconds?: number } | undefined,
+    private readonly guardrails: { url: string; agent_name?: string; agent_digest?: string; sandbox_name?: string; timeout_seconds?: number } | undefined,
     private readonly trace: string | undefined,
     private readonly delegates: readonly string[]
   ) {
@@ -320,6 +322,7 @@ export class FabricGovernance extends InterventionHandler {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (guardrails.agent_name) headers['x-nemo-agent-name'] = guardrails.agent_name
     if (guardrails.agent_digest) headers['x-nemo-agent-digest'] = guardrails.agent_digest
+    if (guardrails.sandbox_name) headers['x-nemo-sandbox'] = guardrails.sandbox_name
     const name = event.toolUse.name
     const input = typeof event.toolUse.input === 'object' && event.toolUse.input !== null ? { ...(event.toolUse.input as object) } : {}
     try {

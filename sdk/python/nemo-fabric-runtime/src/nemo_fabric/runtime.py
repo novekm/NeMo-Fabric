@@ -126,6 +126,7 @@ class Runtime:
         self._agent_package_report: AgentPackageReport | None = None
         self._owned_environment: tuple[Any, Any] | None = None
         self._sandbox_policy_source: str | None = None
+        self._sandbox_policy_sha256: str | None = None
         # The one stop of this runtime. `stop`, `stop_for`, a stop watch and
         # cleanup all join it, so no path asks for a second native stop.
         self._stop_operation: asyncio.Future[dict[str, Any] | None] | None = None
@@ -943,6 +944,14 @@ class Runtime:
                 await self._close_streaming_resources()
         if self._status is RuntimeStatus.STOPPED:
             await self._release_owned_environment()
+
+    @property
+    def sandbox_policy(self) -> dict[str, str | None] | None:
+        """Where the sandbox policy came from and the sha256 of the policy text handed to OpenShell, or None."""
+
+        if self._owned_environment is None and self._sandbox_policy_source is None:
+            return None
+        return {"source": self._sandbox_policy_source, "sha256": self._sandbox_policy_sha256}
 
     @property
     def owned_environment(self) -> Any:
