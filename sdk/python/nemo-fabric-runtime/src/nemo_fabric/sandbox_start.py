@@ -1,0 +1,169 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Start an agent package inside an OpenShell sandbox made for that run.
+
+``Fabric.start_agent_package(..., environment=...)`` uses these helpers. They
+read the sandbox policy the package carries, check what the host can check
+before a sandbox is created, and name what is missing. Nothing here talks to
+OpenShell; the sandbox itself is made by the OpenShell environment provider.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import socket
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from .errors import FabricConfigError
+
+PROVIDER_BINARY = "fabric-environment-openshell"
+PROVIDER_ENV = "NEMO_FABRIC_OPEN_SHELL_PROVIDER"
+# What a package folder holds for OpenShell, below the policy part's folder.
+POLICY_FILE = Path("openshell") / "policy.yaml"
+CODE = "sandbox_requirements_unmet"
+
+
+def _unmet(problems: list[str], *, details: Mapping[str, Any] | None = None):
+    listed = "; ".join(problems)
+    return FabricConfigError(
+        f"The sandbox cannot be created, so nothing was started. Missing: {listed}",
+        stage="agent_package",
+        code=CODE,
+        details={"missing": list(problems), **dict(details or {})},
+    )
+
+
+def environment_mapping(environment: Any) -> dict[str, Any]:
+    """The environment block as a plain mapping, from a model or a mapping."""
+
+    if hasattr(environment, "model_dump"):
+        data = environment.model_dump(mode="json", exclude_none=True)
+    elif isinstance(environment, Mapping):
+        data = dict(environment)
+    else:
+        raise FabricConfigError(
+            "The environment of an agent package start must be an EnvironmentConfig or a mapping",
+            stage="agent_package",
+            code="package_options_invalid",
+            details={"subject": "environment"},
+        )
+    if data.get("provider") != "openshell":
+        raise FabricConfigError(
+            "Only the openshell environment provider starts a package in a sandbox",
+            stage="agent_package",
+            code="package_options_invalid",
+            details={"subject": "environment.provider"},
+        )
+    return data
+
+
+def package_policy_files(report: Any) -> list[tuple[str, Path]]:
+    """The OpenShell policy files of the policy parts the package declares.
+
+    A policy part keeps its OpenShell rendering at ``openshell/policy.yaml``
+    in the part's folder. A part with no such file is not in the result.
+    """
+
+    found: list[tuple[str, Path]] = []
+    for check in report.digests:
+        address = check.address or ""
+        if not address.startswith("$/policies/") or not check.path:
+            continue
+        candidate = Path(check.path) / POLICY_FILE
+        if candidate.is_file():
+            found.append((address, candidate))
+    return found
+
+
+def resolve_policy(report: Any, settings: Mapping[str, Any]) -> tuple[str | None, str]:
+    """The sandbox policy text and where it came from.
+
+    In order: ``settings.policy_yaml`` as given, ``settings.policy_file`` (a
+    path on this host), then the OpenShell file of the package's own policy
+    part. Two policy parts with OpenShell files are refused: a sandbox takes
+    one policy and Fabric does not merge them. No source gives ``None`` and
+    the sandbox gets OpenShell's default policy.
+    """
+
+    if settings.get("policy_yaml"):
+        return str(settings["policy_yaml"]), "environment.settings.policy_yaml"
+    if settings.get("policy_file"):
+        path = Path(str(settings["policy_file"]))
+        try:
+            return path.read_text(encoding="utf-8"), f"policy_file {path}"
+        except OSError as error:
+            raise _unmet([f"the policy file {path} cannot be read ({error.strerror})"]) from error
+    files = package_policy_files(report)
+    if len(files) > 1:
+        raise _unmet(
+            [
+                "one policy: the package has OpenShell files for "
+                + ", ".join(address for address, _ in files)
+                + "; a sandbox takes one, so name one in environment.settings.policy_file"
+            ]
+        )
+    if files:
+        address, path = files[0]
+        return path.read_text(encoding="utf-8"), f"package policy {address}"
+    return None, "none (OpenShell's default policy)"
+
+
+def provider_binary() -> str | None:
+    explicit = os.environ.get(PROVIDER_ENV)
+    if explicit:
+        return explicit if os.access(explicit, os.X_OK) else None
+    return shutil.which(PROVIDER_BINARY)
+
+
+def preflight(environment: Mapping[str, Any], *, tcp_timeout: float = 3.0) -> list[str]:
+    """What the host can check before it asks for a sandbox. Empty when all is in place."""
+
+    problems: list[str] = []
+    if provider_binary() is None:
+        problems.append(
+            f"the OpenShell provider program: {PROVIDER_ENV} names no executable file and "
+            f"{PROVIDER_BINARY} is not on PATH"
+        )
+    settings = environment.get("settings") or {}
+    if not settings.get("image"):
+        problems.append("environment.settings.image: the sandbox image, by digest or local image id")
+    gateway = (environment.get("connection") or {}).get("gateway")
+    if not gateway:
+        problems.append("environment.connection.gateway: the OpenShell gateway address")
+    else:
+        parsed = urlparse(str(gateway) if "://" in str(gateway) else f"//{gateway}")
+        if not parsed.hostname or not parsed.port:
+            problems.append(f"environment.connection.gateway {gateway!r}: needs a host and a port")
+        else:
+            try:
+                socket.create_connection((parsed.hostname, parsed.port), tcp_timeout).close()
+            except OSError as error:
+                problems.append(
+                    f"the OpenShell gateway at {parsed.hostname}:{parsed.port} does not answer "
+                    f"({error.strerror or type(error).__name__})"
+                )
+    for name in environment.get("env_names") or []:
+        if name not in os.environ:
+            problems.append(f"environment variable {name} (named in environment.env_names) is not set here")
+    return problems
+
+
+def start_failure_hint(environment: Mapping[str, Any]) -> str:
+    """What to look at when the in-sandbox start fails with no readable reason."""
+
+    env = environment.get("env") or {}
+    notes = [
+        "The sandbox does not inherit the image's ENV or this host's environment.",
+        "Everything the in-sandbox Fabric server and the harness need must be in "
+        "environment.env, or named in environment.env_names, at create time.",
+    ]
+    if "ADAPTER_PYTHON" not in env:
+        notes.append(
+            "A python adapter needs ADAPTER_PYTHON (the image's interpreter) in environment.env."
+        )
+    return " ".join(notes)

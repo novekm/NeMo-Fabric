@@ -37,7 +37,7 @@ from nemo_fabric.errors import (
     FabricStateError,
     _runtime_error,
 )
-from nemo_fabric.models import FabricConfig, RunRequest
+from nemo_fabric.models import EnvironmentConfig, FabricConfig, RunRequest
 from nemo_fabric.runtime import (
     Runtime,
     RuntimeStatus,
@@ -47,6 +47,7 @@ from nemo_fabric.runtime import (
     _run_native_lifecycle,
     _run_request_payload,
 )
+from nemo_fabric import sandbox_start
 from nemo_fabric.service import Service
 from nemo_fabric.types import SessionRef
 from nemo_fabric.service import ServiceStatus
@@ -824,8 +825,19 @@ class Fabric:
         session_ref: SessionRef | None = None,
         overrides: Mapping[str, Any] | None = None,
         streaming: bool = False,
+        environment: Any = None,
     ) -> Runtime:
         """Load an agent package, ask an optional check, and start its runtime.
+
+        With ``environment`` (an ``EnvironmentConfig`` or mapping for the
+        ``openshell`` provider) the runtime starts inside a sandbox made for
+        this call, and the sandbox is deleted when the runtime stops. The
+        sandbox policy is, in order, ``environment.settings.policy_yaml``,
+        ``environment.settings.policy_file`` (a path on this host), or the
+        ``openshell/policy.yaml`` of the package's own policy part. What the
+        host can check first (provider program, gateway, image, named
+        variables, one policy) is checked before a sandbox is created, and a
+        miss raises ``sandbox_requirements_unmet`` naming each thing.
 
         This is ``load_agent_package`` followed by ``start_runtime`` in one
         call. The package is read, checked against its lock and mapped onto
@@ -954,6 +966,18 @@ class Fabric:
                 report.entry["name"],
                 ", ".join(warned),
             )
+        if environment is not None:
+            runtime = await self._start_package_in_sandbox(
+                mapped,
+                report,
+                environment,
+                base_dir=report.base_dir,
+                session_ref=session_ref,
+                overrides=overrides,
+                streaming=streaming,
+            )
+            runtime._agent_package_report = report
+            return runtime
         runtime = await self.start_runtime(
             mapped,
             base_dir=report.base_dir,
@@ -962,6 +986,82 @@ class Fabric:
             streaming=streaming,
         )
         runtime._agent_package_report = report
+        return runtime
+
+    async def _start_package_in_sandbox(
+        self,
+        mapped: FabricConfig,
+        report: AgentPackageReport,
+        environment: Any,
+        *,
+        base_dir: Any,
+        session_ref: SessionRef | None,
+        overrides: Mapping[str, Any] | None,
+        streaming: bool,
+    ) -> Runtime:
+        """Make a sandbox for this start, wait for its server, start inside it."""
+
+        block = sandbox_start.environment_mapping(environment)
+        block.setdefault("ownership", "fabric_owned")
+        block.setdefault("control_location", "in_env_control")
+        problems = sandbox_start.preflight(block)
+        settings = dict(block.get("settings") or {})
+        policy, policy_source = sandbox_start.resolve_policy(report, settings)
+        if problems:
+            raise sandbox_start._unmet(problems, details={"policy": policy_source})
+        settings.pop("policy_file", None)
+        if policy is not None:
+            settings["policy_yaml"] = policy
+        block["settings"] = settings
+        config = mapped.model_copy(
+            update={"environment": EnvironmentConfig.model_validate(block)}
+        )
+        handle = await self.prepare_environment(config, base_dir=base_dir)
+        try:
+            deadline = time.monotonic() + 120
+            last: Any = None
+            while True:
+                try:
+                    last = await self.check(
+                        request=CheckRequest(scope="server", timeout_seconds=5.0),
+                        environment=handle,
+                    )
+                    if last.to_mapping().get("outcome") == "passed":
+                        break
+                except FabricError as error:
+                    last = error
+                if time.monotonic() >= deadline:
+                    raise FabricRuntimeError(
+                        "The sandbox was created but the Fabric server inside it never passed "
+                        f"its check in 120 seconds (last: {last}). "
+                        + sandbox_start.start_failure_hint(block),
+                        stage="sandbox_server_check",
+                    )
+                await asyncio.sleep(2)
+            try:
+                runtime = await self.start_runtime_in(
+                    config,
+                    handle,
+                    base_dir=base_dir,
+                    session_ref=session_ref,
+                    overrides=overrides,
+                    streaming=streaming,
+                )
+            except FabricRuntimeError as error:
+                raise FabricRuntimeError(
+                    f"{error} {sandbox_start.start_failure_hint(block)}",
+                    stage=getattr(error, "stage", None) or "start",
+                    code=getattr(error, "code", None),
+                    details=getattr(error, "details", None),
+                ) from error
+        except BaseException:
+            try:
+                await self.release_environment(handle)
+            except Exception as cleanup_error:
+                logger.warning("The sandbox could not be released: %s", cleanup_error)
+            raise
+        runtime._owned_environment = (self, handle)
+        runtime._sandbox_policy_source = policy_source
         return runtime
 
     async def prepare_environment(

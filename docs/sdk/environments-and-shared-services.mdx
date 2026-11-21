@@ -37,6 +37,27 @@ hosting remain local SDK capabilities. Commands with uncertain outcomes are
 never replayed; an uncertain start blocks further starts in that sandbox.
 
 
+## Start An Agent Package In A Sandbox
+
+`Fabric.start_agent_package` takes an `environment` for the `openshell` provider. One call loads and checks the package, asks the checker, creates an OpenShell sandbox for this start, waits for the Fabric server inside it, and starts the runtime there. Stopping the runtime deletes the sandbox.
+
+```python
+runtime = await Fabric().start_agent_package(
+    "/opt/agent/package", config,
+    options={"checker_url": "http://127.0.0.1:8100/v1/hooks/agent-start"},
+    environment={
+        "provider": "openshell",
+        "connection": {"gateway": "http://127.0.0.1:18080"},
+        "settings": {"image": "sbx-reviewer:1", "command": ["fabric-agent-ctl", "serve"]},
+        "env": {"ADAPTER_PYTHON": "/opt/fabric/bin/python"},
+    },
+)
+```
+
+The sandbox policy is `environment.settings.policy_yaml` when given, else the file named by `environment.settings.policy_file` (a path on the host), else the `openshell/policy.yaml` of the package's own policy part. A package with two such files is refused, because a sandbox takes one policy. With none, OpenShell applies its default policy.
+
+The sandbox inherits neither the image's `ENV` nor the host's environment. Before it creates a sandbox, Fabric checks what the host can check, and raises `sandbox_requirements_unmet` naming each missing thing: the provider program, the gateway, the image, a variable named in `env_names` that is not set, or a policy file that cannot be read. The package and the checker run on the host, so the package folder must be on the host and the image must carry the adapter and the harness.
+
 ## Shared Services
 
 Use `prepare_service(...)` when NeMo Fabric should create and supervise a

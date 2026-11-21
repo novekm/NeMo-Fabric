@@ -124,6 +124,8 @@ class Runtime:
         self._stream_cleanup_failed: set[str] = set()
         self._closing = False
         self._agent_package_report: AgentPackageReport | None = None
+        self._owned_environment: tuple[Any, Any] | None = None
+        self._sandbox_policy_source: str | None = None
         # The one stop of this runtime. `stop`, `stop_for`, a stop watch and
         # cleanup all join it, so no path asks for a second native stop.
         self._stop_operation: asyncio.Future[dict[str, Any] | None] | None = None
@@ -939,6 +941,20 @@ class Runtime:
                     )
             finally:
                 await self._close_streaming_resources()
+        if self._status is RuntimeStatus.STOPPED:
+            await self._release_owned_environment()
+
+    @property
+    def owned_environment(self) -> Any:
+        """The sandbox a package start made for this runtime, or None."""
+
+        return self._owned_environment[1] if self._owned_environment else None
+
+    async def _release_owned_environment(self) -> None:
+        owned, self._owned_environment = self._owned_environment, None
+        if owned is not None:
+            client, handle = owned
+            await client.release_environment(handle)
 
     async def stop_for(
         self,
