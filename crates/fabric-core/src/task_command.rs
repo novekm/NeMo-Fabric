@@ -64,6 +64,9 @@ pub(crate) struct TaskDiagnostic {
     pub(crate) effects: String,
     #[serde(default)]
     pub(crate) details: std::collections::BTreeMap<String, Value>,
+    /// The machine code of a failed start inside the task, such as `strands_skill_invalid`.
+    #[serde(default)]
+    pub(crate) cause: Option<String>,
 }
 
 #[cfg(test)]

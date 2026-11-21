@@ -647,6 +647,14 @@ fn decode_sdk_command_response(
         "status": "rejected",
         "error": {"code": code, "stage": stage, "effects": effects}
     });
+    // The only free text kept from the task server: the machine code its own start failure names.
+    if let Some(cause) = error
+        .get("message")
+        .and_then(Value::as_str)
+        .and_then(start_cause)
+    {
+        response["error"]["cause"] = Value::String(cause);
+    }
     if code == "timeout" && stage == "invoke" {
         let details = bounded_timeout_details(
             error
@@ -660,6 +668,24 @@ fn decode_sdk_command_response(
         }
     }
     Ok(response)
+}
+
+/// The cause code in the task server's start-failure message, and nothing else of the message.
+///
+/// The server words a failed start exactly as `Fabric could not establish an
+/// active runtime. Cause: <code>.` where the code is a lowercase identifier
+/// such as `strands_skill_invalid`. Any other text, or a code of another
+/// shape, yields `None`, so no path, value or adapter text can pass through.
+fn start_cause(message: &str) -> Option<String> {
+    let code = message
+        .strip_prefix("Fabric could not establish an active runtime. Cause: ")?
+        .strip_suffix('.')?;
+    let mut chars = code.chars();
+    let first = chars.next()?;
+    (first.is_ascii_lowercase()
+        && code.len() <= 64
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+    .then(|| code.to_string())
 }
 
 fn valid_diagnostic_code(code: &str) -> bool {
@@ -2768,6 +2794,29 @@ mod tests {
             payload,
             Some(json!({"config": config, "session_ref": selector}))
         );
+    }
+
+    #[test]
+    fn a_failed_start_keeps_only_its_cause_code() {
+        let reply = |message: &str| {
+            let response = json!({"operation": "start", "status": "failed", "changed": null, "result": null,
+                "error": {"code": "start_failed", "stage": "start", "effects": "unknown", "message": message}});
+            decode_sdk_command_response("start", 1, &serde_json::to_vec(&response).unwrap())
+                .expect("normalized task rejection")
+        };
+        let kept =
+            reply("Fabric could not establish an active runtime. Cause: strands_skill_invalid.");
+        assert_eq!(kept["error"]["cause"], "strands_skill_invalid");
+        for text in [
+            "Fabric could not establish an active runtime. Cause: Bad Value /etc/secret.",
+            "Fabric could not establish an active runtime. Cause: x=SECRET_TOKEN.",
+            "Fabric could not establish an active runtime. Cause: strands_skill_invalid. Extra",
+            "PRIVATE",
+        ] {
+            let dropped = reply(text);
+            assert!(dropped["error"].get("cause").is_none(), "{text}");
+            assert!(!dropped.to_string().contains("PRIVATE"));
+        }
     }
 
     #[test]

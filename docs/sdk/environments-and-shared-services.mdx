@@ -58,7 +58,9 @@ The sandbox policy is `environment.settings.policy_yaml` when given, else the fi
 
 A credential never goes into the sandbox as a value. Fabric refuses a name like `AWS_SECRET_ACCESS_KEY` or `*_TOKEN` in `environment.env` or `env_names` unless its value is an OpenShell placeholder (`openshell:resolve:`). Register the credential in an OpenShell provider on the gateway and name the provider in `environment.settings.providers`: the sandbox then holds a placeholder, and the gateway's egress proxy puts the value into the request to the endpoints the provider profile names.
 
-The sandbox inherits neither the image's `ENV` nor the host's environment. Before it creates a sandbox, Fabric checks what the host can check, and raises `sandbox_requirements_unmet` naming each missing thing: the provider program, the gateway, the image, a variable named in `env_names` that is not set, or a policy file that cannot be read. The package and the checker run on the host, so the package folder must be on the host and the image must carry the adapter and the harness.
+The sandbox inherits neither the image's `ENV` nor the host's environment. Before it creates a sandbox, Fabric checks what the host can check, and raises `sandbox_requirements_unmet` naming each missing thing: the provider program, the gateway, the image, a variable named in `env_names` that is not set, or a policy file that cannot be read. A start that fails inside the sandbox names its cause: the machine code of the failure, such as `strands_skill_invalid`, appended as `; cause: <code>` to the error. Only a lowercase identifier of that shape passes from the sandbox to the caller; no path, value or other text does.
+
+The package and the checker run on the host, so the package folder must be on the host and the image must carry the adapter and the harness.
 
 ## Shared Services
 

@@ -1070,7 +1070,9 @@ class Fabric:
                 )
             except FabricRuntimeError as error:
                 raise FabricRuntimeError(
-                    f"{error} {sandbox_start.start_failure_hint(block)}",
+                    str(error)
+                    if "; cause: " in str(error)
+                    else f"{error} {sandbox_start.start_failure_hint(block)}",
                     stage=getattr(error, "stage", None) or "start",
                     code=getattr(error, "code", None),
                     details=getattr(error, "details", None),

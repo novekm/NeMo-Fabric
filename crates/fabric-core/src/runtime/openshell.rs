@@ -270,6 +270,15 @@ fn set_start_state(key: &str, state: State) {
         },
     );
 }
+/// A cause is a short lowercase identifier; anything else is not shown.
+fn valid_cause(cause: &str) -> bool {
+    !cause.is_empty()
+        && cause.len() <= 64
+        && cause.starts_with(|c: char| c.is_ascii_lowercase())
+        && cause
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
 fn command_value(
     response: TaskCommandResponse,
     operation: AdapterLifecycleOperation,
@@ -281,10 +290,16 @@ fn command_value(
             operation: operation.as_str(),
             runtime_id: runtime_id.to_string(),
             code: error.code,
-            message: format!(
-                "task command rejected during {} ({} effects)",
-                error.stage, error.effects
-            ),
+            message: match error.cause.as_deref().filter(|cause| valid_cause(cause)) {
+                Some(cause) => format!(
+                    "task command rejected during {} ({} effects); cause: {cause}",
+                    error.stage, error.effects
+                ),
+                None => format!(
+                    "task command rejected during {} ({} effects)",
+                    error.stage, error.effects
+                ),
+            },
             diagnostics: String::new(),
             metadata: error.details,
         }),
