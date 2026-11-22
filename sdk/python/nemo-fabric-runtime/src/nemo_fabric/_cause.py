@@ -40,6 +40,16 @@ NETWORK_ERRORS = (
     "ECONNRESET",
     "EACCES",
 )
+REASONS = (
+    "access_denied",
+    "invalid_api_key",
+    "max_tokens_exceeds_limit",
+    "model_end_of_life",
+    "model_identifier_invalid",
+    "on_demand_throughput_unsupported",
+    "throttled",
+    "tool_use_streaming_unsupported",
+)
 FIELDS = (
     "class",
     "provider",
@@ -47,6 +57,7 @@ FIELDS = (
     "http_status",
     "provider_error_code",
     "network_error",
+    "reason",
 )
 _PROVIDER = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
@@ -72,6 +83,8 @@ def safe_cause_detail(value: Any) -> dict[str, Any] | None:
             ok = isinstance(field, str) and field in PROVIDER_ERROR_CODES
         elif key == "network_error":
             ok = isinstance(field, str) and field in NETWORK_ERRORS
+        elif key == "reason":
+            ok = isinstance(field, str) and field in REASONS
         else:
             ok = False
         if not ok:

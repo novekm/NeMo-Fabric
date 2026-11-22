@@ -4712,16 +4712,10 @@ fn exchange_lifecycle_message_with_dispatch(
                     local_host_diagnostics(host),
                 ));
             }
-            // A safe cause of a failed model request passes only when it has exactly the allowed shape; one that does
-            // not (for example, one that carries a token) is removed before the metadata is shown or kept.
+            // Adapter error metadata can hold text from a provider or a CLI. Only allowed keys with allowed shapes
+            // (and a valid safe cause) pass, before the metadata is shown or kept.
             let mut error = error;
-            if let Some(cause) = error.metadata.remove("cause_detail")
-                && let Some(valid) = crate::cause::safe_cause_detail(&cause)
-            {
-                error
-                    .metadata
-                    .insert("cause_detail".to_string(), Value::Object(valid));
-            }
+            error.metadata = crate::cause::safe_adapter_metadata(&error.metadata);
             let mut diagnostics = local_host_diagnostics(host);
             if !error.metadata.is_empty()
                 && let Ok(metadata) = serde_json::to_string(&error.metadata)

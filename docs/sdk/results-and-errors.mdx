@@ -180,6 +180,7 @@ An adapter cannot show a target's error text, because it can carry a credential,
 | `http_status` | An integer from 100 to 599 |
 | `provider_error_code` | One of a fixed list of the provider's published error names, such as `AccessDeniedException`, `ValidationException` or `ThrottlingException` |
 | `network_error` | `TLS_NO_ALPN`, `ECONNREFUSED`, `ENOTFOUND`, `ETIMEDOUT`, `ECONNRESET` or `EACCES` |
+| `reason` | `model_identifier_invalid`, `model_end_of_life`, `on_demand_throughput_unsupported`, `max_tokens_exceeds_limit`, `tool_use_streaming_unsupported`, `invalid_api_key`, `access_denied` or `throttled`. The adapter picks it by a fixed phrase in the harness's own text and never copies the text. `access_denied` and `throttled` are matched on the provider's standard wording and were not seen in a real run. |
 
 The adapter reads the error text only to find those known tokens and never copies any of it. Each layer that carries the cause (the adapter, the runtime server, the OpenShell provider, the runtime and the SDK) checks the same rules and drops an object that does not pass, so a token cannot travel in a field. The message body, headers and URL of the failed request are never part of it. The Strands adapter sends one for a failed model request; other adapters send none, and the invocation then fails as before.
 
@@ -211,3 +212,7 @@ A null result means no completed result is available; it does not prove the requ
 For OpenShell, pass `environment=environment` instead of `artifacts` to query the original server through the provider. The CLI requires a retained ownership record on that server. A later local SDK client can read retained files using the explicit artifact root even after runtime stop. Neither path reconstructs a missing result. Remote results retain task-side artifact paths.
 
 Dispatched invocations that end in a host crash, host timeout, or invalid adapter response save a terminal failed result. The original call still raises its error. The saved result uses fixed diagnostic text, records unknown effects, and disables retry. A missing result never authorizes replay.
+
+### What else an adapter's error metadata may carry
+
+The runtime keeps only allowed keys of a failed lifecycle operation's metadata (`owner`, `cause_code`, `native_code`, `effects`, `transport`, `mode`, `field`, `server`, `skill`, `stage`, `timeout_seconds`, `deadline_millis`, `quarantine`, `tools`, `supported_modes`, `missing`, `disabled`, and a valid `cause_detail`), each only in its allowed shape: a short identifier, a number, a flag or a short list of identifiers. Every other key and value is dropped before the metadata is shown or kept.

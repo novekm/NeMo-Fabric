@@ -40,13 +40,25 @@ pub const NETWORK_ERRORS: [&str; 6] = [
     "ECONNRESET",
     "EACCES",
 ];
-const FIELDS: [&str; 6] = [
+/// Reasons a model request fails, each found by a fixed phrase by the adapter.
+pub const REASONS: [&str; 8] = [
+    "access_denied",
+    "invalid_api_key",
+    "max_tokens_exceeds_limit",
+    "model_end_of_life",
+    "model_identifier_invalid",
+    "on_demand_throughput_unsupported",
+    "throttled",
+    "tool_use_streaming_unsupported",
+];
+const FIELDS: [&str; 7] = [
     "class",
     "provider",
     "model",
     "http_status",
     "provider_error_code",
     "network_error",
+    "reason",
 ];
 
 fn provider_ok(value: &str) -> bool {
@@ -82,6 +94,7 @@ pub fn safe_cause_detail(value: &Value) -> Option<Map<String, Value>> {
                 .as_str()
                 .is_some_and(|c| PROVIDER_ERROR_CODES.contains(&c)),
             "network_error" => field.as_str().is_some_and(|c| NETWORK_ERRORS.contains(&c)),
+            "reason" => field.as_str().is_some_and(|c| REASONS.contains(&c)),
             _ => false,
         };
         if !ok {
@@ -108,6 +121,65 @@ pub fn describe_cause(detail: &Map<String, Value>) -> String {
         }
     }
     text
+}
+
+/// The adapter metadata keys a failed lifecycle operation may carry, and the one shape each may have.
+/// Any other key, and any value of another shape (a longer string, an object, a path), is dropped: an adapter's
+/// error metadata can hold text from a provider or a CLI, and this is what keeps that text from reaching a caller.
+const METADATA_IDENTIFIER_KEYS: [&str; 10] = [
+    "owner",
+    "cause_code",
+    "native_code",
+    "effects",
+    "transport",
+    "mode",
+    "field",
+    "server",
+    "skill",
+    "stage",
+];
+const METADATA_NUMBER_KEYS: [&str; 2] = ["timeout_seconds", "deadline_millis"];
+const METADATA_LIST_KEYS: [&str; 4] = ["tools", "supported_modes", "missing", "disabled"];
+const METADATA_BOOL_KEYS: [&str; 1] = ["quarantine"];
+
+fn identifier_ok(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && !text.starts_with("bedrock-api-key")
+}
+
+/// The adapter's error metadata reduced to what is safe to show: allowed keys with allowed shapes, and a valid
+/// `cause_detail`. Everything else is removed.
+pub fn safe_adapter_metadata(
+    metadata: &std::collections::BTreeMap<String, Value>,
+) -> std::collections::BTreeMap<String, Value> {
+    let mut kept = std::collections::BTreeMap::new();
+    for (key, value) in metadata {
+        let key = key.as_str();
+        let ok = if key == "cause_detail" {
+            if let Some(valid) = safe_cause_detail(value) {
+                kept.insert(key.to_string(), Value::Object(valid));
+            }
+            continue;
+        } else if METADATA_IDENTIFIER_KEYS.contains(&key) {
+            value.as_str().is_some_and(identifier_ok)
+        } else if METADATA_NUMBER_KEYS.contains(&key) {
+            value.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)
+        } else if METADATA_BOOL_KEYS.contains(&key) {
+            value.is_boolean()
+        } else if METADATA_LIST_KEYS.contains(&key) {
+            value
+                .as_array()
+                .is_some_and(|items| items.len() <= 32 && items.iter().all(|i| i.as_str().is_some_and(identifier_ok)))
+        } else {
+            false
+        };
+        if ok {
+            kept.insert(key.to_string(), value.clone());
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -154,5 +226,29 @@ mod tests {
                 .is_none()
         );
         assert!(safe_cause_detail(&json!(TOKEN)).is_none());
+    }
+
+    #[test]
+    fn adapter_metadata_keeps_only_allowed_shapes() {
+        use std::collections::BTreeMap;
+        let metadata: BTreeMap<String, Value> = BTreeMap::from([
+            ("owner".to_string(), json!("adapter")),
+            ("timeout_seconds".to_string(), json!(30)),
+            ("tools".to_string(), json!(["shell", "read"])),
+            ("effects".to_string(), json!(TOKEN)),
+            ("server".to_string(), json!(format!("{TOKEN}?sig=1"))),
+            ("missing".to_string(), json!(["ok", TOKEN])),
+            ("path".to_string(), json!("/home/x/secret")),
+            ("raw".to_string(), json!({"error": TOKEN})),
+            ("cause_detail".to_string(), json!({"class": "model_call_failed", "reason": "invalid_api_key"})),
+        ]);
+        let kept = safe_adapter_metadata(&metadata);
+        let text = serde_json::to_string(&kept).unwrap();
+        assert!(!text.contains("FAKETOKEN") && !text.contains("secret"), "{text}");
+        assert_eq!(kept.get("owner"), Some(&json!("adapter")));
+        assert_eq!(kept.get("tools"), Some(&json!(["shell", "read"])));
+        assert_eq!(kept.get("timeout_seconds"), Some(&json!(30)));
+        assert!(kept.contains_key("cause_detail"));
+        assert_eq!(kept.len(), 4);
     }
 }

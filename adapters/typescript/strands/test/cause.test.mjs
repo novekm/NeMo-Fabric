@@ -59,3 +59,22 @@ test("an unknown provider code is not reported, and a made-up object is not a ca
   assert.equal(isCauseDetail({ class: "model_call_failed", http_status: 99 }), false);
   assert.deepEqual(modelOf("bedrock/a b"), { provider: "bedrock" }, "a model id with a space is dropped");
 });
+
+test("the plain sentences the Strands CLI prints for a failed model request map to a fixed reason", () => {
+  const cases = [
+    ["error: The provided model identifier is invalid.", "model_identifier_invalid"],
+    ["error: This model version has reached the end of its life. Please refer to the AWS documentation for more details.", "model_end_of_life"],
+    ["error: Invocation of model ID writer.palmyra-x5-v1:0 with on-demand throughput isn’t supported. Retry your request with the ID or ARN of an inference profile", "on_demand_throughput_unsupported"],
+    ["error: The maximum tokens you requested exceeds the model limit of 32000.", "max_tokens_exceeds_limit"],
+    ["error: This model doesn't support tool use in streaming mode.", "tool_use_streaming_unsupported"],
+    ["error: Invalid API Key format: Base64 decoding failed", "invalid_api_key"],
+  ];
+  for (const [text, reason] of cases) {
+    const cause = classifyModelFailure(text, "bedrock/some.model");
+    assert.equal(cause?.reason, reason, text);
+    assert.equal(isCauseDetail(cause), true);
+    assert.equal(JSON.stringify(cause).includes("writer.palmyra"), false, "the model id in the text is not copied");
+    assert.equal(JSON.stringify(cause).includes("Base64"), false);
+  }
+  assert.equal(classifyModelFailure("some unrelated sentence", "bedrock/m"), undefined);
+});

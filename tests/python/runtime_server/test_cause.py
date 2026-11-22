@@ -11,6 +11,7 @@ from nemo_fabric._cause import (
     CAUSE_CLASSES,
     NETWORK_ERRORS,
     PROVIDER_ERROR_CODES,
+    REASONS,
     describe_cause,
     safe_cause_detail,
 )
@@ -35,6 +36,8 @@ BAD = [
     {"class": "model_call_failed", "http_status": 99},
     {"class": "model_call_failed", "http_status": True},
     {"class": "model_call_failed", "message": TOKEN},
+    {"class": "model_call_failed", "reason": TOKEN},
+    {"class": "model_call_failed", "reason": "invalid_api_key extra"},
     {"class": TOKEN},
     TOKEN,
 ]
@@ -98,6 +101,6 @@ def test_the_rules_match_the_core_crate_and_the_adapter():
     root = Path(__file__).resolve().parents[3]
     core = (root / "crates/fabric-core/src/cause.rs").read_text()
     adapter = (root / "adapters/typescript/strands/src/cause.ts").read_text()
-    for name in (*CAUSE_CLASSES, *PROVIDER_ERROR_CODES, *NETWORK_ERRORS):
+    for name in (*CAUSE_CLASSES, *PROVIDER_ERROR_CODES, *NETWORK_ERRORS, *REASONS):
         assert f'"{name}"' in core, name
         assert name in adapter, name
