@@ -180,7 +180,7 @@ When `runtime.timeout_seconds` is omitted or null, NeMo Fabric does not impose a
 | `tools.blocked` of the config | removed from `builtinTools` and forbidden in a Cedar policy | yes |
 | `max_depth` | a called agent has no tool to call another agent | by construction |
 | a tool policy | the operator's Cedar file, `harness.settings.cedar_policy`, checked before every tool call of every agent | yes |
-| NeMo Guardrails | `harness.settings.nemo_guardrails`: each tool call is sent to the hooks server; a call it does not allow, or a server that does not answer, is denied. Each call carries `x-nemo-run-id` (the Fabric runtime id), `x-nemo-agent-name` and `x-nemo-agent-digest`, so a decision record joins to the run | yes |
+| NeMo Guardrails | `harness.settings.nemo_guardrails`: each tool call is sent to the hooks server; a call it does not allow, or a server that does not answer, is denied. Each call carries `x-nemo-run-id` and `x-nemo-session-id` (both the Fabric runtime id), `x-nemo-agent-name` and `x-nemo-agent-digest`, so a decision record joins to the run | yes |
 | plugins, hooks | none: Strands has no package plugin or command-hook format | no |
 | a called agent's `timeout_seconds`, `max_parallel`, policies | none | no |
 | `max_total_tokens` and other token limits | none per agent: the SDK takes token limits per call, not per agent | no |

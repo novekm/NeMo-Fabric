@@ -208,6 +208,7 @@ test("a tool call asked of a hooks server names the runtime, the agent and its d
     }),
   );
   assert.equal(spec.guardrails.run_id, "rt-test-1");
+  assert.equal(spec.guardrails.session_id, "rt-test-1");
 
   // The emitted governance code runs against a stand-in for the SDK's base class.
   const project = join(dir, "project");
@@ -228,6 +229,7 @@ test("a tool call asked of a hooks server names the runtime, the agent and its d
   assert.equal(outcome.type, "proceed");
   assert.equal(seen.length, 1);
   assert.equal(seen[0].headers["x-nemo-run-id"], "rt-test-1");
+  assert.equal(seen[0].headers["x-nemo-session-id"], "rt-test-1");
   assert.equal(seen[0].headers["x-nemo-agent-name"], "demo");
   assert.equal(seen[0].headers["x-nemo-agent-digest"], "sha256:abc");
   assert.equal(seen[0].body.tool_use_id, "call-1");

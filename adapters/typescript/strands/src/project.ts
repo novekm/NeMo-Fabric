@@ -40,6 +40,8 @@ export interface GuardrailsSetting {
   agent_digest?: string;
   /** The Fabric runtime id, sent as `x-nemo-run-id` so a decision record joins to this run. */
   run_id?: string;
+  /** The id a host saves for this session, sent as `x-nemo-session-id`. */
+  session_id?: string;
   timeout_seconds?: number;
 }
 
@@ -282,7 +284,7 @@ export class FabricGovernance extends InterventionHandler {
   constructor(
     private readonly agent: string,
     private readonly maxTurns: number | undefined,
-    private readonly guardrails: { url: string; agent_name?: string; agent_digest?: string; run_id?: string; timeout_seconds?: number } | undefined,
+    private readonly guardrails: { url: string; agent_name?: string; agent_digest?: string; run_id?: string; session_id?: string; timeout_seconds?: number } | undefined,
     private readonly trace: string | undefined,
     private readonly delegates: readonly string[]
   ) {
@@ -321,6 +323,7 @@ export class FabricGovernance extends InterventionHandler {
     if (guardrails.agent_name) headers['x-nemo-agent-name'] = guardrails.agent_name
     if (guardrails.agent_digest) headers['x-nemo-agent-digest'] = guardrails.agent_digest
     if (guardrails.run_id) headers['x-nemo-run-id'] = guardrails.run_id
+    if (guardrails.session_id) headers['x-nemo-session-id'] = guardrails.session_id
     const name = event.toolUse.name
     const input = typeof event.toolUse.input === 'object' && event.toolUse.input !== null ? { ...(event.toolUse.input as object) } : {}
     try {
@@ -420,7 +423,7 @@ export async function writeProject(dir: string, spec: ProjectSpec, cedar: string
 /** Name the runtime on the setting: the host that starts this adapter gives its id in `FABRIC_RUNTIME_ID`. */
 function withRunId(guardrails: GuardrailsSetting): GuardrailsSetting {
   const runId = process.env.FABRIC_RUNTIME_ID;
-  return runId === undefined || runId === "" ? guardrails : { ...guardrails, run_id: runId };
+  return runId === undefined || runId === "" ? guardrails : { ...guardrails, run_id: runId, session_id: runId };
 }
 
 export async function buildSpec(
