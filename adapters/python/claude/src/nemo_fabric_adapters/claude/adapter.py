@@ -758,7 +758,10 @@ def prepare_claude_relay(
     )
     plugin_path = config_path.parent / "claude-plugin"
     try:
-        _stage_relay_plugin(plugin_path, executable)
+        # The hook plugin's commands trust the gateway this adapter started, and refuse a tool call when they cannot
+        # establish that trust with another one, so a gateway the place provides gets no hook plugin.
+        if external_url is None:
+            _stage_relay_plugin(plugin_path, executable)
     except OSError as error:
         if not _preserve_tmp():
             shutil.rmtree(plugin_path, ignore_errors=True)
@@ -1309,7 +1312,7 @@ def build_options(
     hooks = _hooks(config, runtime_context, base_dir)
     plugins = _stage_skill_plugin(config, runtime_context, base_dir)
     has_skill_plugin = bool(plugins)
-    if relay is not None:
+    if relay is not None and not relay.external_gateway:
         plugins.append({"type": "local", "path": str(relay.plugin_path)})
     plugins.extend(package_plugins)
     plugins.extend(agent_plugins)
