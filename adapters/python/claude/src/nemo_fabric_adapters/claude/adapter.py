@@ -73,6 +73,7 @@ PERMISSION_MODES = {
     "auto",
 }
 SETTING_SOURCES = {"user", "project", "local"}
+_TRUE_VALUES = {"1", "true", "yes", "on"}
 INHERITED_ENV_NAMES = {
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -1557,7 +1558,15 @@ def child_environment(
     values.update(model_environment)
     if relay_gateway_url is not None:
         values["NEMO_RELAY_GATEWAY_URL"] = relay_gateway_url
-        values["ANTHROPIC_BASE_URL"] = relay_gateway_url
+        if values.get("CLAUDE_CODE_USE_BEDROCK", "").strip().lower() in _TRUE_VALUES:
+            # In Bedrock mode Claude Code sends Bedrock's own requests (POST /model/<id>/invoke-with-response-stream)
+            # to ANTHROPIC_BEDROCK_BASE_URL and signs them itself. With the gateway named there and the signing
+            # skipped, every model request passes through the gateway, which authenticates to Bedrock with the
+            # process's own credentials. ANTHROPIC_BASE_URL is not used in this mode.
+            values["ANTHROPIC_BEDROCK_BASE_URL"] = relay_gateway_url
+            values["CLAUDE_CODE_SKIP_BEDROCK_AUTH"] = "1"
+        else:
+            values["ANTHROPIC_BASE_URL"] = relay_gateway_url
     return values
 
 

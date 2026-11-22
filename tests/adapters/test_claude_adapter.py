@@ -3039,3 +3039,24 @@ def test_with_guardrails_claude_code_sends_no_prompt_outside_the_turn(claude_pay
 
 def test_without_guardrails_claude_code_traffic_is_left_as_it_is(claude_payload):
     assert build_options(claude_payload).env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "") == ""
+
+
+def test_relay_in_bedrock_mode_names_the_gateway_as_the_bedrock_base_url(monkeypatch):
+    model = adapter.AgentModelConfig(provider="anthropic", model="us.anthropic.claude-haiku-5-5")
+    context = MagicMock()
+    context.environment.env = {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-east-1"}
+    values = adapter.child_environment(model, context, relay_gateway_url="http://127.0.0.1:43210")
+    assert values["ANTHROPIC_BEDROCK_BASE_URL"] == "http://127.0.0.1:43210"
+    assert values["CLAUDE_CODE_SKIP_BEDROCK_AUTH"] == "1"
+    assert values["NEMO_RELAY_GATEWAY_URL"] == "http://127.0.0.1:43210"
+    assert not values.get("ANTHROPIC_BASE_URL")
+    # Outside Bedrock mode the gateway is still the Anthropic base URL, and no Bedrock setting is added.
+    context.environment.env = {}
+    other = adapter.child_environment(model, context, relay_gateway_url="http://127.0.0.1:43210")
+    assert other["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:43210"
+    assert not other.get("ANTHROPIC_BEDROCK_BASE_URL")
+    assert not other.get("CLAUDE_CODE_SKIP_BEDROCK_AUTH")
+    # Without a gateway, Bedrock mode adds nothing.
+    context.environment.env = {"CLAUDE_CODE_USE_BEDROCK": "1"}
+    plain = adapter.child_environment(model, context)
+    assert not plain.get("ANTHROPIC_BEDROCK_BASE_URL")
