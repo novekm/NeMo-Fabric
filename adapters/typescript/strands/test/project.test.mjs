@@ -194,13 +194,7 @@ test("a tool call asked of a hooks server names the runtime, the agent and its d
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => server.close());
-  const before = process.env.FABRIC_RUNTIME_ID;
-  process.env.FABRIC_RUNTIME_ID = "rt-test-1";
-  t.after(() => {
-    if (before === undefined) delete process.env.FABRIC_RUNTIME_ID;
-    else process.env.FABRIC_RUNTIME_ID = before;
-  });
-  const input = { baseDir: dir, config: {} };
+  const input = { baseDir: dir, config: {}, runtimeContext: { runtime_id: "rt-test-1" } };
   const spec = await buildSpec(
     input,
     parts({

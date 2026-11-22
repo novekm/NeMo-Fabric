@@ -420,10 +420,11 @@ export async function writeProject(dir: string, spec: ProjectSpec, cedar: string
   return join(source, "agent.ts");
 }
 
-/** Name the runtime on the setting: the host that starts this adapter gives its id in `FABRIC_RUNTIME_ID`. */
-function withRunId(guardrails: GuardrailsSetting): GuardrailsSetting {
-  const runId = process.env.FABRIC_RUNTIME_ID;
-  return runId === undefined || runId === "" ? guardrails : { ...guardrails, run_id: runId, session_id: runId };
+/** Name the runtime on the setting: the start request carries the id the caller gets back as `runtime_id`. */
+function withRunId(guardrails: GuardrailsSetting, runtimeId: string | undefined): GuardrailsSetting {
+  return runtimeId === undefined || runtimeId === ""
+    ? guardrails
+    : { ...guardrails, run_id: runtimeId, session_id: runtimeId };
 }
 
 export async function buildSpec(
@@ -450,7 +451,7 @@ export async function buildSpec(
       ...(typeof maxTurns === "number" ? { maxTurns } : {}),
     },
     members,
-    ...(parts.guardrails === undefined ? {} : { guardrails: withRunId(parts.guardrails) }),
+    ...(parts.guardrails === undefined ? {} : { guardrails: withRunId(parts.guardrails, input.runtimeContext?.runtime_id) }),
     ...(parts.trace === undefined ? {} : { trace: parts.trace }),
   };
 }
