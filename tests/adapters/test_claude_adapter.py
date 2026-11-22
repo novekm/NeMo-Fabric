@@ -3090,6 +3090,10 @@ def test_an_external_relay_gateway_url_starts_no_gateway_of_the_adapter(relay_pa
     assert relay.external_gateway is True
     assert relay.gateway.url == "http://relay-gateway:8200"
     ports.assert_not_called()
+    # No hook plugin is staged or loaded: its commands trust only the gateway the adapter started.
+    assert not relay.plugin_path.exists()
+    options = build_options(relay_payload, relay=relay)
+    assert str(relay.plugin_path) not in [plugin["path"] for plugin in options.plugins]
     started = MagicMock()
     monkeypatch.setattr(adapter.relay_gateway, "start_relay_gateway", started)
     assert adapter._start_relay_gateway(MagicMock(), relay_payload["base_dir"], relay) is None
