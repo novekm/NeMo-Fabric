@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import urllib.request
+from urllib.parse import urlsplit
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import is_dataclass
@@ -137,6 +138,9 @@ class ClaudeRelaySettings:
     gateway: relay_gateway.RelayGatewayLaunch
     plugin_config: dict[str, Any]
     plugin_path: Path
+    # True when the setting relay_gateway_url names a gateway the place provides: the adapter then starts no gateway
+    # of its own and Claude Code's model traffic goes to that URL.
+    external_gateway: bool = False
 
 
 @dataclass(frozen=True)
@@ -654,6 +658,30 @@ def _stage_relay_plugin(plugin_path: Path, executable: Path) -> None:
     )
 
 
+def external_relay_gateway_url(settings: dict[str, Any]) -> str | None:
+    """The gateway URL the place provides, from ``relay_gateway_url``, or None to start one as a child of this adapter."""
+
+    value = settings.get("relay_gateway_url")
+    if value is None:
+        return None
+    parsed = urlsplit(value) if isinstance(value, str) else None
+    if (
+        parsed is None
+        or parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or any(ord(ch) <= 32 or ord(ch) == 127 for ch in value)
+    ):
+        raise AdapterConfigError(
+            "claude_invalid_configuration",
+            "relay_gateway_url must be an http or https URL with a host and no credentials, query or fragment",
+        )
+    return value.rstrip("/")
+
+
 def prepare_claude_relay(
     agent_name: str,
     model: AgentModelConfig,
@@ -713,13 +741,18 @@ def prepare_claude_relay(
             "NeMo Relay runtime configuration is unavailable",
         )
 
-    port = relay_gateway.find_available_tcp_port()
-    gateway_bind = f"127.0.0.1:{port}"
+    external_url = external_relay_gateway_url(settings or {})
+    if external_url is None:
+        port = relay_gateway.find_available_tcp_port()
+        gateway_bind = f"127.0.0.1:{port}"
+        gateway_url = f"http://{gateway_bind}"
+    else:
+        gateway_bind, gateway_url = "", external_url
     gateway = relay_gateway.RelayGatewayLaunch(
         executable=executable,
         config_path=config_path,
         bind=gateway_bind,
-        url=f"http://{gateway_bind}",
+        url=gateway_url,
         log_path=config_path.parent / "gateway.log",
         anthropic_base_url=_anthropic_base_url(model),
     )
@@ -737,6 +770,7 @@ def prepare_claude_relay(
         gateway=gateway,
         plugin_config=plugin_config,
         plugin_path=plugin_path,
+        external_gateway=external_url is not None,
     )
 
 
@@ -1582,6 +1616,7 @@ def _relay_output(
         "config_path": os.environ.get("FABRIC_RELAY_CONFIG_PATH"),
         "gateway_config_path": str(relay.gateway.config_path),
         "gateway_url": relay.gateway.url,
+        "gateway_mode": "external" if relay.external_gateway else "child",
         "gateway_log_path": str(relay.gateway.log_path),
     }
     output["relay_artifacts"] = (
@@ -1597,7 +1632,7 @@ def _start_relay_gateway(
     base_dir: str,
     relay: ClaudeRelaySettings | None,
 ) -> subprocess.Popen[Any] | None:
-    if relay is None:
+    if relay is None or relay.external_gateway:
         return None
     try:
         return relay_gateway.start_relay_gateway(

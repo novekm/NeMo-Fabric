@@ -212,6 +212,11 @@ def test_claude_descriptor_is_narrow_and_versioned():
                     ">=0.11.0; no schemes, ports, paths, wildcards, brackets, or zone "
                     "identifiers.",
                 },
+                "relay_gateway_url": {
+                    "type": "string",
+                    "pattern": "^https?://",
+                    "description": "URL of a NeMo Relay gateway the place provides. With NeMo Relay on, the adapter starts no gateway of its own and Claude Code sends its model requests to this URL. Omit to start a gateway as a child of the adapter.",
+                },
                 "setting_sources": {
                     "type": "array",
                     "items": {
@@ -2225,6 +2230,7 @@ async def test_runtime_waits_for_delayed_relay_artifact(
         "config_path": os.environ["FABRIC_RELAY_CONFIG_PATH"],
         "gateway_config_path": str(relay.gateway.config_path),
         "gateway_url": relay.gateway.url,
+        "gateway_mode": "child",
         "gateway_log_path": str(relay.gateway.log_path),
     }
     assert output["relay_artifacts"] == [{"kind": "atif", "path": str(atif_path)}]
@@ -3060,3 +3066,54 @@ def test_relay_in_bedrock_mode_names_the_gateway_as_the_bedrock_base_url(monkeyp
     context.environment.env = {"CLAUDE_CODE_USE_BEDROCK": "1"}
     plain = adapter.child_environment(model, context)
     assert not plain.get("ANTHROPIC_BEDROCK_BASE_URL")
+
+
+def _relay_with_settings(relay_payload, monkeypatch, tmp_path, settings):
+    executable = tmp_path / "nemo-relay"
+    executable.touch()
+    monkeypatch.setattr(adapter.relay_gateway, "resolve_relay_command", MagicMock(return_value=executable))
+    ports = MagicMock(return_value=43210)
+    monkeypatch.setattr(adapter.relay_gateway, "find_available_tcp_port", ports)
+    monkeypatch.setattr(
+        adapter.relay_gateway,
+        "relay_cli_contract",
+        MagicMock(return_value=adapter.relay_gateway.RelayCliContract(version=(0, 7, 2))),
+    )
+    relay_payload["config"].setdefault("harness", {}).setdefault("settings", {}).update(settings)
+    return prepare_claude_relay(relay_payload), ports
+
+
+def test_an_external_relay_gateway_url_starts_no_gateway_of_the_adapter(relay_payload, monkeypatch, tmp_path):
+    relay, ports = _relay_with_settings(
+        relay_payload, monkeypatch, tmp_path, {"relay_gateway_url": "http://relay-gateway:8200/"}
+    )
+    assert relay.external_gateway is True
+    assert relay.gateway.url == "http://relay-gateway:8200"
+    ports.assert_not_called()
+    started = MagicMock()
+    monkeypatch.setattr(adapter.relay_gateway, "start_relay_gateway", started)
+    assert adapter._start_relay_gateway(MagicMock(), relay_payload["base_dir"], relay) is None
+    started.assert_not_called()
+    context = MagicMock()
+    context.environment.env = {"CLAUDE_CODE_USE_BEDROCK": "1"}
+    model = adapter.AgentModelConfig(provider="anthropic", model="us.anthropic.claude-haiku-5-5")
+    values = adapter.child_environment(model, context, relay_gateway_url=relay.gateway.url)
+    assert values["ANTHROPIC_BEDROCK_BASE_URL"] == "http://relay-gateway:8200"
+    assert adapter._relay_output({}, relay)["relay_runtime"]["gateway_mode"] == "external"
+
+
+def test_without_the_setting_the_gateway_is_a_child_of_the_adapter(relay_payload, monkeypatch, tmp_path):
+    relay, ports = _relay_with_settings(relay_payload, monkeypatch, tmp_path, {})
+    assert relay.external_gateway is False
+    assert relay.gateway.url == "http://127.0.0.1:43210"
+    ports.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["relay-gateway:8200", "ftp://relay-gateway", "http://user:pw@relay-gateway", "http://relay-gateway/?x=1", "http://relay-gateway/#f", 5, "http://relay gateway"],
+)
+def test_a_bad_external_relay_gateway_url_is_refused(value):
+    with pytest.raises(adapter.AdapterConfigError) as caught:
+        adapter.external_relay_gateway_url({"relay_gateway_url": value})
+    assert caught.value.code == "claude_invalid_configuration"
