@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 import urllib.request
 from urllib.parse import urlsplit
 from dataclasses import asdict
@@ -75,6 +76,8 @@ PERMISSION_MODES = {
 }
 SETTING_SOURCES = {"user", "project", "local"}
 _TRUE_VALUES = {"1", "true", "yes", "on"}
+RUN_ID_HEADER = "x-nemo-run-id"
+RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 INHERITED_ENV_NAMES = {
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -1604,6 +1607,14 @@ def child_environment(
             values["CLAUDE_CODE_SKIP_BEDROCK_AUTH"] = "1"
         else:
             values["ANTHROPIC_BASE_URL"] = relay_gateway_url
+        # Claude Code sends these headers on every model request, Bedrock or not. The run id lets the gateway's
+        # checks name the run; it labels the request and is not a credential, so the gateway takes the agent's
+        # name and digest from its own start-up configuration, never from a header the agent's side sends.
+        run_id = getattr(runtime_context, "runtime_id", None)
+        if isinstance(run_id, str) and RUN_ID_PATTERN.fullmatch(run_id):
+            header = f"{RUN_ID_HEADER}: {run_id}"
+            existing = values.get("ANTHROPIC_CUSTOM_HEADERS", "")
+            values["ANTHROPIC_CUSTOM_HEADERS"] = f"{existing}\n{header}" if existing else header
     return values
 
 
@@ -1630,6 +1641,59 @@ def _relay_output(
     return output
 
 
+def _dynamic_plugin_ids(plugin_config: dict[str, Any]) -> list[str]:
+    """The ids of the dynamic plugins the run's Relay plugin config names, read from their manifests."""
+
+    plugins = plugin_config.get("plugins")
+    records = plugins.get("dynamic") if isinstance(plugins, dict) else None
+    ids: list[str] = []
+    for record in records if isinstance(records, list) else []:
+        manifest = record.get("manifest") if isinstance(record, dict) else None
+        try:
+            with open(manifest, "rb") as stream:
+                plugin_id = tomllib.load(stream)["plugin"]["id"]
+        except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError) as error:
+            raise AdapterRelayError(
+                "claude_relay_plugin_enable_failed",
+                "A Relay dynamic plugin's manifest could not be read",
+            ) from error
+        if not isinstance(plugin_id, str) or not plugin_id:
+            raise AdapterRelayError(
+                "claude_relay_plugin_enable_failed",
+                "A Relay dynamic plugin's manifest names no plugin id",
+            )
+        ids.append(plugin_id)
+    return ids
+
+
+def _enable_dynamic_plugins(relay: ClaudeRelaySettings) -> None:
+    """Enable each dynamic plugin the run names, in the Relay config this run owns.
+
+    A `[[plugins.dynamic]]` record only references a plugin; Relay keeps whether it is enabled as lifecycle state
+    beside the config file, and checks the trust policy when it is enabled. So a plugin the host wrote into the run's
+    `plugins.toml` stays off until `nemo-relay plugins enable` runs against the same config. A plugin that cannot be
+    enabled stops the start: its checks must never be silently absent."""
+
+    for plugin_id in _dynamic_plugin_ids(relay.plugin_config):
+        try:
+            done = subprocess.run(
+                [str(relay.gateway.executable), "--config", str(relay.gateway.config_path), "plugins", "enable", plugin_id],
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise AdapterRelayError(
+                "claude_relay_plugin_enable_failed", "NeMo Relay could not run to enable a dynamic plugin"
+            ) from error
+        if done.returncode != 0:
+            raise AdapterRelayError(
+                "claude_relay_plugin_enable_failed",
+                f"NeMo Relay refused to enable the dynamic plugin '{plugin_id}'; see its trust policy",
+                metadata={"plugin_id": plugin_id},
+            )
+
+
 def _start_relay_gateway(
     runtime_context: RuntimeContext,
     base_dir: str,
@@ -1637,6 +1701,7 @@ def _start_relay_gateway(
 ) -> subprocess.Popen[Any] | None:
     if relay is None or relay.external_gateway:
         return None
+    _enable_dynamic_plugins(relay)
     try:
         return relay_gateway.start_relay_gateway(
             launch=relay.gateway,
