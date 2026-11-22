@@ -319,8 +319,12 @@ class RuntimeServer:
                 ):
                     error = ProtocolError("timeout", stage, details=error.details)
                 else:
+                    raw = getattr(error, "details", None)
                     error = ProtocolError(
-                        f"{stage}_failed", stage, cause=getattr(error, "code", None)
+                        f"{stage}_failed",
+                        stage,
+                        cause=getattr(error, "code", None),
+                        cause_detail=raw.get("cause_detail") if isinstance(raw, dict) else None,
                     )
             return envelope(
                 operation, result, changed=changed, error=error, effects=effects

@@ -286,23 +286,42 @@ fn command_value(
 ) -> Result<Value> {
     match response {
         TaskCommandResponse::Returned { value } => Ok(value),
-        TaskCommandResponse::Rejected { error } => Err(FabricError::AdapterLifecycleOperation {
-            operation: operation.as_str(),
-            runtime_id: runtime_id.to_string(),
-            code: error.code,
-            message: match error.cause.as_deref().filter(|cause| valid_cause(cause)) {
-                Some(cause) => format!(
-                    "task command rejected during {} ({} effects); cause: {cause}",
-                    error.stage, error.effects
-                ),
-                None => format!(
-                    "task command rejected during {} ({} effects)",
-                    error.stage, error.effects
-                ),
-            },
-            diagnostics: String::new(),
-            metadata: error.details,
-        }),
+        TaskCommandResponse::Rejected { error } => {
+            // A safe cause of a failed model request, if the task server sent one that passes the shared rules.
+            let detail = error
+                .cause_detail
+                .as_ref()
+                .and_then(crate::cause::safe_cause_detail);
+            let mut metadata = error.details;
+            let message = if let Some(detail) = &detail {
+                metadata.insert("cause_detail".to_string(), Value::Object(detail.clone()));
+                format!(
+                    "task command rejected during {} ({} effects); cause: {}",
+                    error.stage,
+                    error.effects,
+                    crate::cause::describe_cause(detail)
+                )
+            } else {
+                match error.cause.as_deref().filter(|cause| valid_cause(cause)) {
+                    Some(cause) => format!(
+                        "task command rejected during {} ({} effects); cause: {cause}",
+                        error.stage, error.effects
+                    ),
+                    None => format!(
+                        "task command rejected during {} ({} effects)",
+                        error.stage, error.effects
+                    ),
+                }
+            };
+            Err(FabricError::AdapterLifecycleOperation {
+                operation: operation.as_str(),
+                runtime_id: runtime_id.to_string(),
+                code: error.code,
+                message,
+                diagnostics: String::new(),
+                metadata,
+            })
+        }
     }
 }
 fn claim(runtime: &RuntimeHandle, stopping: bool) -> Result<Option<(String, State)>> {
@@ -1085,6 +1104,64 @@ mod tests {
             };
             assert_eq!(code, "timeout");
             assert_eq!(serde_json::to_value(metadata).unwrap(), details);
+        }
+    }
+
+    fn rejected_with_cause_detail(detail: serde_json::Value) -> FabricError {
+        let response = serde_json::from_value(serde_json::json!({
+            "status": "rejected", "error": {
+                "code": "invoke_failed", "stage": "invoke", "effects": "unknown",
+                "cause_detail": detail
+            }
+        }))
+        .unwrap();
+        command_value(response, AdapterLifecycleOperation::Invoke, "guest").unwrap_err()
+    }
+
+    #[test]
+    fn a_failed_invoke_shows_its_safe_cause_in_the_message_and_metadata() {
+        let error = rejected_with_cause_detail(serde_json::json!({
+            "class": "model_call_failed", "provider": "bedrock", "model": "nvidia.nemotron-super-3-120b",
+            "http_status": 403, "provider_error_code": "AccessDeniedException"
+        }));
+        let FabricError::AdapterLifecycleOperation {
+            message, metadata, ..
+        } = error
+        else {
+            panic!("expected a lifecycle error");
+        };
+        assert_eq!(
+            message,
+            "task command rejected during invoke (unknown effects); cause: model_call_failed provider=bedrock model=nvidia.nemotron-super-3-120b http_status=403 provider_error_code=AccessDeniedException"
+        );
+        assert_eq!(metadata["cause_detail"]["http_status"], 403);
+    }
+
+    #[test]
+    fn a_cause_that_carries_a_token_is_dropped_whole() {
+        let token = "bedrock-api-key-FAKETOKEN0123456789abcdefABCDEF";
+        for detail in [
+            serde_json::json!({"class": "model_call_failed", "provider": token}),
+            serde_json::json!({"class": "model_call_failed", "message": token}),
+            serde_json::json!({"class": "model_call_failed", "provider_error_code": token}),
+            serde_json::json!({"class": token}),
+        ] {
+            let FabricError::AdapterLifecycleOperation {
+                message, metadata, ..
+            } = rejected_with_cause_detail(detail)
+            else {
+                panic!("expected a lifecycle error");
+            };
+            assert_eq!(
+                message,
+                "task command rejected during invoke (unknown effects)"
+            );
+            assert!(
+                !serde_json::to_string(&metadata)
+                    .unwrap()
+                    .contains("FAKETOKEN")
+            );
+            assert!(!message.contains("FAKETOKEN"));
         }
     }
 

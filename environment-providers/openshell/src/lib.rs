@@ -619,8 +619,14 @@ fn decode_sdk_command_response(
         .and_then(Value::as_str)
         .unwrap_or_default();
     if exit_code == 0
-        || !(error.len() == 4
-            || (error.len() == 5 && error.get("details").is_some_and(Value::is_object)))
+        || !(4..=6).contains(&error.len())
+        || error.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "code" | "stage" | "effects" | "message" | "details" | "cause_detail"
+            )
+        })
+        || (error.contains_key("details") && !error.get("details").is_some_and(Value::is_object))
         || !error.contains_key("message")
         || error.get("message").and_then(Value::as_str).is_none()
         || !valid_diagnostic_code(code)
@@ -655,6 +661,10 @@ fn decode_sdk_command_response(
     {
         response["error"]["cause"] = Value::String(cause);
     }
+    // A safe cause of a failed model request: only an object that passes the shared rules, nothing of the message.
+    if let Some(detail) = error.get("cause_detail").and_then(safe_cause_detail) {
+        response["error"]["cause_detail"] = Value::Object(detail);
+    }
     if code == "timeout" && stage == "invoke" {
         let details = bounded_timeout_details(
             error
@@ -676,9 +686,93 @@ fn decode_sdk_command_response(
 /// active runtime. Cause: <code>.` where the code is a lowercase identifier
 /// such as `strands_skill_invalid`. Any other text, or a code of another
 /// shape, yields `None`, so no path, value or adapter text can pass through.
+const CAUSE_FIELDS: [&str; 6] = [
+    "class",
+    "provider",
+    "model",
+    "http_status",
+    "provider_error_code",
+    "network_error",
+];
+const CAUSE_PROVIDER_CODES: [&str; 15] = [
+    "AccessDeniedException",
+    "ExpiredTokenException",
+    "InternalServerException",
+    "InvalidSignatureException",
+    "ModelErrorException",
+    "ModelNotReadyException",
+    "ModelStreamErrorException",
+    "ModelTimeoutException",
+    "ResourceNotFoundException",
+    "ServiceQuotaExceededException",
+    "ServiceUnavailableException",
+    "ThrottlingException",
+    "TooManyRequestsException",
+    "UnrecognizedClientException",
+    "ValidationException",
+];
+const CAUSE_NETWORK_ERRORS: [&str; 6] = [
+    "TLS_NO_ALPN",
+    "ECONNREFUSED",
+    "ENOTFOUND",
+    "ETIMEDOUT",
+    "ECONNRESET",
+    "EACCES",
+];
+
+/// The safe cause of a failed model request when `value` has exactly the allowed shape (the same rules as
+/// `nemo_fabric_core::cause::safe_cause_detail`, kept in step by a test there and here).
+fn safe_cause_detail(value: &Value) -> Option<Map<String, Value>> {
+    let object = value.as_object()?;
+    if object
+        .keys()
+        .any(|key| !CAUSE_FIELDS.contains(&key.as_str()))
+    {
+        return None;
+    }
+    if !matches!(
+        object.get("class")?.as_str()?,
+        "model_call_failed" | "model_call_unreachable"
+    ) {
+        return None;
+    }
+    let provider_ok = |v: &str| {
+        let mut c = v.chars();
+        v.len() <= 32
+            && c.next().is_some_and(|x| x.is_ascii_lowercase())
+            && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '_' || x == '-')
+    };
+    let model_ok = |v: &str| {
+        let mut c = v.chars();
+        v.len() <= 128
+            && c.next().is_some_and(|x| x.is_ascii_alphanumeric())
+            && c.all(|x| x.is_ascii_alphanumeric() || matches!(x, '.' | '_' | ':' | '/' | '-'))
+    };
+    for (key, field) in object {
+        let ok = match key.as_str() {
+            "class" => true,
+            "provider" => field.as_str().is_some_and(provider_ok),
+            "model" => field.as_str().is_some_and(model_ok),
+            "http_status" => field.as_u64().is_some_and(|n| (100..=599).contains(&n)),
+            "provider_error_code" => field
+                .as_str()
+                .is_some_and(|c| CAUSE_PROVIDER_CODES.contains(&c)),
+            "network_error" => field
+                .as_str()
+                .is_some_and(|c| CAUSE_NETWORK_ERRORS.contains(&c)),
+            _ => false,
+        };
+        if !ok {
+            return None;
+        }
+    }
+    Some(object.clone())
+}
+
 fn start_cause(message: &str) -> Option<String> {
     let code = message
-        .strip_prefix("Fabric could not establish an active runtime. Cause: ")?
+        .strip_prefix("Fabric could not establish an active runtime. Cause: ")
+        .or_else(|| message.strip_prefix("Fabric did not report a successful invocation. Cause: "))?
         .strip_suffix('.')?;
     let mut chars = code.chars();
     let first = chars.next()?;
@@ -2793,6 +2887,58 @@ mod tests {
         assert_eq!(
             payload,
             Some(json!({"config": config, "session_ref": selector}))
+        );
+    }
+
+    fn invoke_failure(cause_detail: Value, message: &str) -> Value {
+        let response = json!({"operation": "invoke", "status": "failed", "changed": null, "result": null,
+            "error": {"code": "invoke_failed", "stage": "invoke", "effects": "unknown", "message": message,
+                      "cause_detail": cause_detail}});
+        decode_sdk_command_response("invoke", 1, &serde_json::to_vec(&response).unwrap())
+            .expect("normalized task rejection")
+    }
+
+    #[test]
+    fn a_failed_invoke_keeps_a_safe_cause_and_its_cause_code() {
+        let detail = json!({"class": "model_call_failed", "provider": "bedrock", "model": "nvidia.nemotron-super-3-120b",
+            "http_status": 403, "provider_error_code": "AccessDeniedException"});
+        let kept = invoke_failure(
+            detail.clone(),
+            "Fabric did not report a successful invocation. Cause: strands_session_failed.",
+        );
+        assert_eq!(kept["error"]["cause_detail"], detail);
+        assert_eq!(kept["error"]["cause"], "strands_session_failed");
+    }
+
+    #[test]
+    fn a_cause_detail_with_a_token_is_dropped_by_the_provider() {
+        let token = "bedrock-api-key-FAKETOKEN0123456789abcdefABCDEF";
+        for detail in [
+            json!({"class": "model_call_failed", "provider": token}),
+            json!({"class": "model_call_failed", "message": token}),
+            json!({"class": "model_call_failed", "provider_error_code": token}),
+            json!({"class": "model_call_failed", "model": format!("{token}?sig=1")}),
+            json!(token),
+        ] {
+            let dropped = invoke_failure(detail, "Fabric did not report a successful invocation.");
+            assert!(dropped["error"].get("cause_detail").is_none());
+            assert!(!dropped.to_string().contains("FAKETOKEN"));
+        }
+    }
+
+    #[test]
+    fn the_cause_rules_match_the_ones_in_the_core_crate() {
+        let core = include_str!("../../../crates/fabric-core/src/cause.rs");
+        for code in CAUSE_PROVIDER_CODES
+            .iter()
+            .chain(CAUSE_NETWORK_ERRORS.iter())
+            .chain(CAUSE_FIELDS.iter())
+        {
+            assert!(core.contains(&format!("\"{code}\"")), "{code}");
+        }
+        assert!(
+            core.contains("PROVIDER_ERROR_CODES: [&str; 15]")
+                && core.contains("NETWORK_ERRORS: [&str; 6]")
         );
     }
 

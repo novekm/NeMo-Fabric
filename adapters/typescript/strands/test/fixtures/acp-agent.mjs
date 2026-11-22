@@ -66,6 +66,10 @@ app.onRequest(methods.agent.session.prompt, async ({ params, client }) => {
   const text = params.prompt[0].text;
   if (text === "hang") return await new Promise(() => {});
   if (text === "crash") process.exit(2);
+  if (text === "deny")
+    throw new Error(
+      "AccessDeniedException (status code: 403) Authorization: Bearer bedrock-api-key-FAKETOKEN0123456789 https://bedrock-runtime.us-east-1.amazonaws.com/model/x?sig=FAKETOKEN0123456789",
+    );
   const response =
     text === "recall"
       ? (history[0] ?? "EMPTY")

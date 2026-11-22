@@ -69,6 +69,11 @@ export interface AcpSession {
   readonly sessionId: string;
   readonly initializeResponse: InitializeResponse;
   observeProcess(): { alive: boolean };
+  /**
+   * The last few KiB the agent wrote to its standard error. For classification only: it can hold credentials and
+   * prompt content, so never forward it; read it for known tokens (such as a provider's error code) and drop it.
+   */
+  recentDiagnostics(): string;
   /** The values the agent advertised for a select session option when the session was created. */
   advertisedValues(optionId: string): Array<string | boolean>;
   // Pass null to disable the prompt deadline; omission uses the session default.
@@ -243,6 +248,7 @@ class SpawnedAcpSession implements AcpSession {
     activeSession: ActiveSession,
     initializeResponse: InitializeResponse,
     options: AcpSessionOptions,
+    private readonly stderrTail: { text: string } = { text: "" },
   ) {
     this.child = child;
     this.connection = connection;
@@ -256,6 +262,10 @@ class SpawnedAcpSession implements AcpSession {
   advertisedValues(optionId: string): Array<string | boolean> {
     const option = (this.activeSession.newSessionResponse.configOptions ?? []).find((entry) => entry.id === optionId);
     return option === undefined ? [] : selectValues(option);
+  }
+
+  recentDiagnostics(): string {
+    return this.stderrTail.text;
   }
 
   observeProcess(): { alive: boolean } {
@@ -354,7 +364,11 @@ export async function startAcpSession(options: AcpSessionOptions): Promise<AcpSe
     stdio: ["pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });
-  child.stderr.resume();
+  // Keep a bounded tail of stderr (never forwarded; see AcpSession.recentDiagnostics) and still drain the pipe.
+  const stderrTail = { text: "" };
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrTail.text = (stderrTail.text + chunk.toString("utf8")).slice(-8192);
+  });
 
   let connection: ClientConnection | undefined;
   let activeSession: ActiveSession | undefined;
@@ -490,7 +504,7 @@ export async function startAcpSession(options: AcpSessionOptions): Promise<AcpSe
       );
     }
 
-    return new SpawnedAcpSession(child, connection, activeSession, initializeResponse, options);
+    return new SpawnedAcpSession(child, connection, activeSession, initializeResponse, options, stderrTail);
   } catch (error) {
     await stopPartial(child, connection, activeSession, shutdownTimeoutMs);
     if (error instanceof AcpRunnerError) throw error;

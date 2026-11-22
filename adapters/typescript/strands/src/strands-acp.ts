@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { classifyModelFailure, type CauseDetail } from "./cause.js";
 import {
   access,
   mkdir,
@@ -110,10 +111,28 @@ function childEnvironment(input: AdapterStartInput): NodeJS.ProcessEnv {
   return environment;
 }
 
+/** Everything that can name the failure, to be read for known tokens only: the error, its data, the agent's stderr tail. */
+function failureText(error: unknown, diagnostics: string): string {
+  const parts: string[] = [];
+  if (error instanceof Error) parts.push(error.message);
+  const data = (error as { data?: unknown } | null)?.data;
+  if (data !== undefined) {
+    try {
+      parts.push(JSON.stringify(data) ?? "");
+    } catch {
+      // unreadable data adds nothing
+    }
+  }
+  parts.push(diagnostics);
+  return parts.join("\n");
+}
+
 function translateRunnerError(
   error: unknown,
   stage: "start" | "prompt",
   timeoutMs = 300_000,
+  modelName?: string,
+  diagnostics = "",
 ): LifecycleError {
   if (error instanceof LifecycleError) return error;
   if (
@@ -139,12 +158,16 @@ function translateRunnerError(
       },
     );
   }
-  // Do not expose target error text: it may contain credentials or prompt content.
+  // Do not expose target error text: it may contain credentials or prompt content. The text is read only to find
+  // fixed tokens (see cause.ts); the safe cause carries those tokens and the adapter's own model name, never the text.
+  const cause: CauseDetail | undefined =
+    stage === "prompt" ? classifyModelFailure(failureText(error, diagnostics), modelName) : undefined;
   return new LifecycleError(
     stage === "start" ? "strands_start_failed" : "strands_session_failed",
     stage === "start"
       ? "Strands ACP initialization failed"
       : "Strands ACP session communication failed",
+    cause === undefined ? {} : { metadata: { cause_detail: { ...cause } } },
   );
 }
 
@@ -204,6 +227,7 @@ class StrandsAcpSession implements StrandsSessionHandle {
   constructor(
     private readonly session: AcpSession,
     private readonly home: string,
+    private readonly modelName?: string,
   ) {
     this.id = session.sessionId;
   }
@@ -229,7 +253,7 @@ class StrandsAcpSession implements StrandsSessionHandle {
         ...(usage === undefined ? {} : { usage }),
       };
     } catch (error) {
-      throw translateRunnerError(error, "prompt", timeoutMs);
+      throw translateRunnerError(error, "prompt", timeoutMs, this.modelName, this.session.recentDiagnostics());
     }
   }
 
@@ -381,7 +405,7 @@ export class StrandsAcpSessionFactory implements StrandsSessionFactory {
         clientName: "nemo-fabric-strands",
         clientVersion: "0.6.0",
       });
-      return new StrandsAcpSession(session, home);
+      return new StrandsAcpSession(session, home, model?.name);
     } catch (error) {
       await rm(home, { recursive: true, force: true });
       throw translateRunnerError(error, "start");

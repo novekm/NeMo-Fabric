@@ -169,6 +169,20 @@ fails, that failure is attached to the original exception rather than replacing
 it. NeMo Fabric records structured error metadata when possible and returns enough
 detail for the consumer to decide what to do next.
 
+## Why a Model Request Failed
+
+An adapter cannot show a target's error text, because it can carry a credential, a URL or prompt content. It can still name the kind of failure with a safe cause. When an adapter sends one, `FabricRuntimeError.details["cause_detail"]` holds it, and the message of an invocation that failed inside an OpenShell sandbox ends with `; cause: <class> <fields>`.
+
+| Field | Values |
+|---|---|
+| `class` | `model_call_failed`, or `model_call_unreachable` for a transport failure |
+| `provider`, `model` | The adapter's own configured provider and model id |
+| `http_status` | An integer from 100 to 599 |
+| `provider_error_code` | One of a fixed list of the provider's published error names, such as `AccessDeniedException`, `ValidationException` or `ThrottlingException` |
+| `network_error` | `TLS_NO_ALPN`, `ECONNREFUSED`, `ENOTFOUND`, `ETIMEDOUT`, `ECONNRESET` or `EACCES` |
+
+The adapter reads the error text only to find those known tokens and never copies any of it. Each layer that carries the cause (the adapter, the runtime server, the OpenShell provider, the runtime and the SDK) checks the same rules and drops an object that does not pass, so a token cannot travel in a field. The message body, headers and URL of the failed request are never part of it. The Strands adapter sends one for a failed model request; other adapters send none, and the invocation then fails as before.
+
 ## Recover a buffered invocation result
 
 NeMo Fabric saves each completed `RunResult` as `<artifact root>/.fabric/<runtime_id>/<invocation_id>/run-result.json` before returning the result. On Unix, result and request-record files are readable only by their owner. The artifact root comes from `runtime.artifacts` or the environment; without either setting, NeMo Fabric uses its default artifact directory. Files remain until their storage is removed; no automatic retention or eviction is added. The owning `Fabric` client retains the artifact location and environment identity in its bounded stopped-runtime records, so that client can look up results after `Runtime.stop()` without repeating the artifact path. After record eviction or from a new client, provide the original explicit artifact root unless the default root applies.

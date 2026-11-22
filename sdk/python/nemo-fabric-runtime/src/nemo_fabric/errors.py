@@ -78,14 +78,20 @@ def _runtime_error(error: Exception, *, stage: str) -> FabricRuntimeError:
         "timeout" if isinstance(error, TimeoutError) else getattr(error, "code", None)
     )
     retryable = getattr(error, "retryable", False)
+    details = getattr(error, "details", None) if isinstance(error, TimeoutError) else None
+    if details is None:
+        # A safe cause of a failed model request, if the adapter sent one that passes the shared rules.
+        from nemo_fabric._cause import safe_cause_detail
+
+        raw = getattr(error, "details", None)
+        cause = safe_cause_detail(raw.get("cause_detail")) if isinstance(raw, dict) else None
+        details = {"cause_detail": cause} if cause is not None else None
     failure = FabricRuntimeError(
         str(error),
         stage=stage,
         code=code if isinstance(code, str) else None,
         retryable=retryable if isinstance(retryable, bool) else False,
-        details=getattr(error, "details", None)
-        if isinstance(error, TimeoutError)
-        else None,
+        details=details,
     )
     cleanup = getattr(error, "_fabric_cleanup_runtime_handle", None)
     if cleanup is not None:

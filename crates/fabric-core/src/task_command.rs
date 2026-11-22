@@ -67,6 +67,9 @@ pub(crate) struct TaskDiagnostic {
     /// The machine code of a failed start inside the task, such as `strands_skill_invalid`.
     #[serde(default)]
     pub(crate) cause: Option<String>,
+    /// A safe cause of a failed model request (class, provider, model id, HTTP status, provider error code).
+    #[serde(default)]
+    pub(crate) cause_detail: Option<Value>,
 }
 
 #[cfg(test)]

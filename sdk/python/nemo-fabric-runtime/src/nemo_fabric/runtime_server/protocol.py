@@ -10,6 +10,7 @@ import sys
 from typing import Any
 
 from nemo_fabric import FabricConfigError, RunResult, RuntimeHandle, RuntimeStatusReport
+from nemo_fabric._cause import safe_cause_detail
 from nemo_fabric.runtime_server.health import validate_check_response
 
 INTERFACE_VERSION = 2
@@ -122,6 +123,7 @@ class ProtocolError(ValueError):
         unsupported: bool = False,
         cause: str | None = None,
         details: Any = None,
+        cause_detail: Any = None,
     ):
         self.code = code
         self.stage = stage
@@ -129,6 +131,8 @@ class ProtocolError(ValueError):
         self.details = (
             timeout_details(details) if code == "timeout" and stage == "invoke" else {}
         )
+        # A safe cause of a failed model request, only when it passes the shared rules.
+        self.cause_detail = safe_cause_detail(cause_detail)
         message = MESSAGES[code]
         if isinstance(cause, str) and CAUSE.fullmatch(cause):
             message = f"{message} Cause: {cause}."
@@ -158,6 +162,7 @@ def envelope(
             "message": str(error),
             "effects": effects,
             **({"details": error.details} if error.details else {}),
+            **({"cause_detail": error.cause_detail} if error.cause_detail else {}),
         }
         if error
         else None,
@@ -317,7 +322,7 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
             not isinstance(error, dict)
             or not {"code", "stage", "message", "effects"}
             <= set(error)
-            <= {"code", "stage", "message", "effects", "details"}
+            <= {"code", "stage", "message", "effects", "details", "cause_detail"}
             or not isinstance(error["code"], str)
             or error["code"] not in MESSAGES
             or error["stage"]
@@ -344,6 +349,13 @@ def validate_response(response: dict[str, Any], operation: str) -> None:
             error["details"] = details
         else:
             error.pop("details", None)
+        if "cause_detail" in error:
+            # Keep a safe cause of a failed model request only when it passes the shared rules.
+            checked = safe_cause_detail(error["cause_detail"])
+            if checked is None:
+                error.pop("cause_detail")
+            else:
+                error["cause_detail"] = checked
         # Replace server text with the fixed message, keeping only its cause code.
         cause = (
             CAUSE_SUFFIX.search(error["message"])

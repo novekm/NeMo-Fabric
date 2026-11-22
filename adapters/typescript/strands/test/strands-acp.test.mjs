@@ -391,3 +391,29 @@ test("the HTTP/1.1 shim swaps the HTTP/2 handler of every load of @smithy/node-h
   assert.equal(execFileSync(process.execPath, ["--require", join(dir, "shim.cjs"), join(dir, "use.cjs")], { cwd: dir }).toString().trim(), "h1 h1 1");
   assert.equal(execFileSync(process.execPath, [join(dir, "use.cjs")], { cwd: dir }).toString().trim(), "h2 h1 1");
 });
+
+
+test("a refused model request fails with a safe cause and no secret anywhere in the error", async (t) => {
+  const input = await fixture(t);
+  input.config.models = { default: { provider: "bedrock", model: "nvidia.nemotron-super-3-120b" } };
+  const session = await new StrandsAcpSessionFactory().create(input);
+  t.after(() => session.stop());
+  let caught;
+  try {
+    await session.prompt("deny");
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught, "the prompt must fail");
+  assert.equal(caught.code, "strands_session_failed");
+  assert.deepEqual(caught.metadata?.cause_detail, {
+    class: "model_call_failed",
+    provider: "bedrock",
+    model: "nvidia.nemotron-super-3-120b",
+    http_status: 403,
+    provider_error_code: "AccessDeniedException",
+  });
+  const everything = JSON.stringify({ message: caught.message, code: caught.code, metadata: caught.metadata, stack: String(caught.stack).split("\n")[0] });
+  assert.equal(everything.includes("FAKETOKEN"), false);
+  assert.equal(everything.includes("amazonaws"), false);
+});

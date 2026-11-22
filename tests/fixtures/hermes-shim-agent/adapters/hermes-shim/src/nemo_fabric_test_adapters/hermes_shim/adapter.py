@@ -55,6 +55,13 @@ class ShimRuntime:
                     extensions=request.context["normalized_deadline_result"],
                 ),
             )
+        if "model_call_failure" in request.context:
+            # A refused model request: the adapter names the failure by a safe cause (a bad one must be dropped).
+            raise lifecycle.LifecycleError(
+                "strands_session_failed",
+                "Strands ACP session communication failed",
+                metadata={"cause_detail": request.context["model_call_failure"]},
+            )
         if request.context.get("normalized_deadline"):
             raise lifecycle.LifecycleError(
                 "timeout",

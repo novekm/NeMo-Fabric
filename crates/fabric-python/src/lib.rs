@@ -784,10 +784,24 @@ fn to_py_error(error: nemo_fabric_core::FabricError) -> PyErr {
         FabricError::ResourceObservationUnsupported { .. } => {
             ResourceObservationUnsupportedError::new_err(error.to_string())
         }
-        FabricError::AdapterLifecycleOperation { code, .. } => {
-            // Keep the adapter's stable code so the SDK can report it.
+        FabricError::AdapterLifecycleOperation { code, metadata, .. } => {
+            // Keep the adapter's stable code so the SDK can report it, and a safe cause of a failed model request
+            // when the adapter sent one that passes the shared rules (nothing else of its metadata).
             let py_error = PyRuntimeError::new_err(error.to_string());
-            match Python::attach(|py| py_error.value(py).setattr("code", code)) {
+            let cause = metadata
+                .get("cause_detail")
+                .and_then(nemo_fabric_core::cause::safe_cause_detail);
+            match Python::attach(|py| -> PyResult<()> {
+                py_error.value(py).setattr("code", code)?;
+                if let Some(cause) = cause {
+                    let encoded =
+                        serde_json::to_string(&serde_json::json!({"cause_detail": cause}))
+                            .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+                    let details = py.import("json")?.call_method1("loads", (encoded,))?;
+                    py_error.value(py).setattr("details", details)?;
+                }
+                Ok(())
+            }) {
                 Ok(()) => py_error,
                 Err(setattr_error) => setattr_error,
             }
