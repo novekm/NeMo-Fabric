@@ -686,13 +686,24 @@ fn decode_sdk_command_response(
 /// active runtime. Cause: <code>.` where the code is a lowercase identifier
 /// such as `strands_skill_invalid`. Any other text, or a code of another
 /// shape, yields `None`, so no path, value or adapter text can pass through.
-const CAUSE_FIELDS: [&str; 6] = [
+const CAUSE_FIELDS: [&str; 7] = [
     "class",
     "provider",
     "model",
     "http_status",
     "provider_error_code",
     "network_error",
+    "reason",
+];
+const CAUSE_REASONS: [&str; 8] = [
+    "access_denied",
+    "invalid_api_key",
+    "max_tokens_exceeds_limit",
+    "model_end_of_life",
+    "model_identifier_invalid",
+    "on_demand_throughput_unsupported",
+    "throttled",
+    "tool_use_streaming_unsupported",
 ];
 const CAUSE_PROVIDER_CODES: [&str; 15] = [
     "AccessDeniedException",
@@ -760,6 +771,7 @@ fn safe_cause_detail(value: &Value) -> Option<Map<String, Value>> {
             "network_error" => field
                 .as_str()
                 .is_some_and(|c| CAUSE_NETWORK_ERRORS.contains(&c)),
+            "reason" => field.as_str().is_some_and(|c| CAUSE_REASONS.contains(&c)),
             _ => false,
         };
         if !ok {
@@ -2911,6 +2923,15 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_invoke_keeps_a_reason_and_drops_an_unknown_one() {
+        let detail = json!({"class": "model_call_failed", "provider": "bedrock", "model": "x.y", "reason": "model_identifier_invalid"});
+        let kept = invoke_failure(detail.clone(), "Cause: strands_session_failed.");
+        assert_eq!(kept["error"]["cause_detail"], detail);
+        let bad = json!({"class": "model_call_failed", "reason": "The provided model identifier is invalid."});
+        assert!(invoke_failure(bad, "x")["error"].get("cause_detail").is_none());
+    }
+
+    #[test]
     fn a_cause_detail_with_a_token_is_dropped_by_the_provider() {
         let token = "bedrock-api-key-FAKETOKEN0123456789abcdefABCDEF";
         for detail in [
@@ -2933,12 +2954,14 @@ mod tests {
             .iter()
             .chain(CAUSE_NETWORK_ERRORS.iter())
             .chain(CAUSE_FIELDS.iter())
+            .chain(CAUSE_REASONS.iter())
         {
             assert!(core.contains(&format!("\"{code}\"")), "{code}");
         }
         assert!(
             core.contains("PROVIDER_ERROR_CODES: [&str; 15]")
                 && core.contains("NETWORK_ERRORS: [&str; 6]")
+                && core.contains("REASONS: [&str; 8]")
         );
     }
 
