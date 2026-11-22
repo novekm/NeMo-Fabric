@@ -3,9 +3,13 @@
 
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+
+import ts from "typescript";
 
 import { buildSpec, cedarText, writeProject } from "../dist/project.js";
 import { selectSettings } from "../dist/configuration.js";
@@ -174,4 +178,57 @@ test("settings accept a Cedar policy and a Guardrails URL and refuse anything el
   ]) {
     assert.throws(() => selectSettings({ harness: { settings } }), (e) => e.code === "strands_settings_invalid");
   }
+});
+
+test("a tool call asked of a hooks server names the runtime, the agent and its digest", async (t) => {
+  const dir = await folder(t);
+  const seen = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      seen.push({ headers: request.headers, body: JSON.parse(body) });
+      response.setHeader("content-type", "application/json");
+      response.end("{}");
+    });
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const before = process.env.FABRIC_RUNTIME_ID;
+  process.env.FABRIC_RUNTIME_ID = "rt-test-1";
+  t.after(() => {
+    if (before === undefined) delete process.env.FABRIC_RUNTIME_ID;
+    else process.env.FABRIC_RUNTIME_ID = before;
+  });
+  const input = { baseDir: dir, config: {} };
+  const spec = await buildSpec(
+    input,
+    parts({
+      guardrails: { url: `http://127.0.0.1:${server.address().port}`, agent_name: "demo", agent_digest: "sha256:abc" },
+    }),
+  );
+  assert.equal(spec.guardrails.run_id, "rt-test-1");
+
+  // The emitted governance code runs against a stand-in for the SDK's base class.
+  const project = join(dir, "project");
+  await writeProject(project, spec, undefined);
+  const stub = join(project, "node_modules", "@strands-agents", "sdk");
+  await mkdir(stub, { recursive: true });
+  await writeFile(join(stub, "package.json"), '{"name":"@strands-agents/sdk","type":"module","exports":"./index.js"}');
+  await writeFile(join(stub, "index.js"), "export class InterventionHandler {}\n");
+  // The Strands CLI loads the file with its own TypeScript loader, and Node's strip-only mode
+  // does not take its constructor parameter properties, so the test compiles it first.
+  const source = await readFile(join(project, "agent", "governance.ts"), "utf8");
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+  await writeFile(join(project, "agent", "governance.mjs"), compiled.outputText);
+  const { FabricGovernance } = await import(pathToFileURL(join(project, "agent", "governance.mjs")).href);
+  const governance = new FabricGovernance("demo", undefined, spec.guardrails, undefined, []);
+  const outcome = await governance.beforeToolCall({ toolUse: { name: "read", input: { path: "a" }, toolUseId: "call-1" } });
+
+  assert.equal(outcome.type, "proceed");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].headers["x-nemo-run-id"], "rt-test-1");
+  assert.equal(seen[0].headers["x-nemo-agent-name"], "demo");
+  assert.equal(seen[0].headers["x-nemo-agent-digest"], "sha256:abc");
+  assert.equal(seen[0].body.tool_use_id, "call-1");
 });
