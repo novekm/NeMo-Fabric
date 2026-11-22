@@ -19,6 +19,10 @@ pub(super) const CUSTOM_TOOLS: &str = "custom_tools";
 /// The field of called agents, in a document and in a binding key.
 pub(super) const AGENTS: &str = "agents";
 pub(super) const LIMITS: &str = "limits";
+/// The field of declared policies, in a document and in a binding key.
+pub(super) const POLICIES: &str = "policies";
+/// The key suffix that states whether a bound policy is in force where the agent runs.
+pub(super) const IN_FORCE: &str = ".in_force";
 /// The limits a binding can name: the ones NeMo Fabric cannot hold itself, which bound the agent and every agent
 /// it calls. The binding names who enforces each, so a load does not stop for them and they are not dropped.
 pub(super) const BINDABLE_LIMITS: [&str; 3] = ["max_depth", "max_parallel", "max_total_tokens"];
@@ -91,6 +95,14 @@ fn parse_key(key: &str) -> Option<Named<'_>> {
         });
     }
     loop {
+        // A policy of the agent that runs or of a called agent. The `.in_force` key is read by `check_bindings`.
+        if let Some(name) = rest.strip_prefix("policies.") {
+            return (!name.is_empty() && !name.ends_with(IN_FORCE)).then_some(Named {
+                place,
+                field: POLICIES,
+                name,
+            });
+        }
         if let Some(name) = rest.strip_prefix("custom_tools.") {
             return (!name.is_empty()).then_some(Named {
                 place,
@@ -147,9 +159,27 @@ pub(super) fn check_bindings(
                 "a binding target is one line of text, from 1 to {MAX_BYTES} bytes, with no control, separator or hidden format character"
             )));
         }
+        // `<place>policies.<name>.in_force` states whether the policy bound under `<place>policies.<name>` is in
+        // force where the agent runs. It is read with its policy: one without the other is refused.
+        if let Some(main) = key.strip_suffix(IN_FORCE) {
+            if parse_key(main).is_some_and(|named| named.field == POLICIES) {
+                if target != "true" && target != "false" {
+                    return Err(invalid(
+                        "an `.in_force` binding is `true` or `false`: whether the policy is in force where the agent runs"
+                            .to_string(),
+                    ));
+                }
+                if !bindings.contains_key(main) {
+                    return Err(invalid(format!(
+                        "`{key}` needs a binding for `{main}` that names who holds the policy"
+                    )));
+                }
+                continue;
+            }
+        }
         let Some(named) = parse_key(key) else {
             return Err(invalid(
-                "a binding key is `custom_tools.<name>` or `agents.<name>`, alone or after the key of a called agent, or `limits.max_depth`, `limits.max_parallel` or `limits.max_total_tokens`. A binding applies to custom tools, called agents and those limits only"
+                "a binding key is `custom_tools.<name>` or `agents.<name>`, alone or after the key of a called agent, `limits.max_depth`, `limits.max_parallel` or `limits.max_total_tokens`, or `policies.<name>` (alone or after the key of a called agent) with `policies.<name>.in_force`. A binding applies to custom tools, called agents, those limits and the agent's own policies only"
                     .to_string(),
             ));
         };
@@ -177,10 +207,16 @@ pub(super) fn check_bindings(
                 )));
             }
         }
+        if named.field == POLICIES && !bindings.contains_key(&format!("{key}{IN_FORCE}")) {
+            return Err(invalid(format!(
+                "a binding for `{key}` needs `{key}{IN_FORCE}` as well: `true` or `false`, whether the policy is in force where the agent runs"
+            )));
+        }
         if !declares(reading, called, named.field, named.name) {
             let kind = match named.field {
                 AGENTS => "called agent",
                 LIMITS => "limit",
+                POLICIES => "policy",
                 _ => "custom tool",
             };
             return Err(undeclared(format!(
@@ -205,6 +241,11 @@ fn declares(
             .and_then(Value::as_object)
             .is_some_and(|entries| entries.contains_key(name)),
         Some(called) if field == AGENTS => called.agents.iter().any(|listed| listed.name == name),
+        Some(called) if field == POLICIES => called
+            .filled
+            .get(POLICIES)
+            .and_then(Value::as_object)
+            .is_some_and(|entries| entries.contains_key(name)),
         Some(called) => called.custom_tools.iter().any(|tool| tool == name),
     }
 }
@@ -292,9 +333,10 @@ mod tests {
             "agents.a.b",
             "skills.review",
             "hooks.guard",
-            "policies.licensed",
+            "policies.",
+            "policies..in_force",
             "runtime.compute.memory",
-            "agents.a.policies.licensed",
+            "agents.a.policies.",
             "request_approval",
         ] {
             assert!(named(key).is_none(), "{key}");
@@ -912,6 +954,74 @@ mod tests {
             "app.tools.writer:spell_check".to_string(),
         );
         bindings
+    }
+
+    #[test]
+    fn a_policy_binding_needs_both_keys_and_a_policy_the_package_declares() {
+        let package = team_with_a_full_member("policy-keys");
+        let both = |key: &str| {
+            let mut bindings = full_member_bindings();
+            bindings.insert(key.to_string(), "guardrails:reviewer".to_string());
+            bindings.insert(format!("{key}.in_force"), "true".to_string());
+            bindings
+        };
+        // The writer's policy, bound by the host with its in-force fact.
+        let report = load(&package, with(both("agents.writer.policies.licensed")));
+        let line = item(&report, "agent:/agents/writer/policies/licensed");
+        assert_eq!(line.status, DeclaredStatus::Bound);
+        assert_eq!(line.bound_to.as_deref(), Some("guardrails:reviewer"));
+        assert!(line.detail.as_deref().unwrap().contains("in force"));
+
+        let refused = |bindings| refusal(&package, with(bindings));
+        // A policy key alone, and an `.in_force` key alone.
+        let mut alone = full_member_bindings();
+        alone.insert("agents.writer.policies.licensed".to_string(), "x".to_string());
+        assert_eq!(
+            refused(alone),
+            (
+                "package_options_invalid".to_string(),
+                "bindings.agents.writer.policies.licensed".to_string()
+            )
+        );
+        let mut flag = full_member_bindings();
+        flag.insert(
+            "agents.writer.policies.licensed.in_force".to_string(),
+            "true".to_string(),
+        );
+        assert_eq!(
+            refused(flag).1,
+            "bindings.agents.writer.policies.licensed.in_force"
+        );
+        // A value that is not true or false.
+        let mut bad = both("agents.writer.policies.licensed");
+        bad.insert(
+            "agents.writer.policies.licensed.in_force".to_string(),
+            "yes".to_string(),
+        );
+        assert_eq!(refused(bad).0, "package_options_invalid");
+        // A policy nobody declares.
+        assert_eq!(
+            refused(both("agents.writer.policies.nobody")),
+            (
+                "package_binding_undeclared".to_string(),
+                "bindings.agents.writer.policies.nobody".to_string()
+            )
+        );
+        assert_eq!(refused(both("policies.nobody")).0, "package_binding_undeclared");
+        // A key below a called agent needs the binding of that agent.
+        assert_eq!(
+            refused(
+                [
+                    ("agents.writer.policies.licensed", "x"),
+                    ("agents.writer.policies.licensed.in_force", "true")
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+            )
+            .0,
+            "package_options_invalid"
+        );
     }
 
     #[test]

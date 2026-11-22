@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::adapter::AdapterSupport;
-use super::bindings::{AGENTS, CUSTOM_TOOLS, LIMITS, binding_key, binds_called_agent};
+use super::bindings::{
+    AGENTS, CUSTOM_TOOLS, IN_FORCE, LIMITS, POLICIES, binding_key, binds_called_agent,
+};
 use super::connector::{self, CarriedConnector};
 use super::digest::bytes_digest;
 use super::error::{PackageError, PackageErrorCode, PackageResult};
@@ -1174,6 +1176,21 @@ impl<'a> Mapper<'a> {
                     item.not_mapped(
                         MappingGap::NotResolved,
                         "the lock leaves this optional reference out",
+                    )
+                } else if let Some(holder) = self.options.bindings.get(&format!("{POLICIES}.{name}")) {
+                    // The host binds it: it states who holds the policy and whether it is in force where the
+                    // agent runs. NeMo Fabric still evaluates nothing; the line says what the host stated.
+                    let in_force = self
+                        .options
+                        .bindings
+                        .get(&format!("{POLICIES}.{name}{IN_FORCE}"))
+                        .is_some_and(|value| value == "true");
+                    item.bound(
+                        holder,
+                        format!(
+                            "the host holds this policy and states it is {} where the agent runs. NeMo Fabric evaluates no policy",
+                            if in_force { "in force" } else { "not in force" }
+                        ),
                     )
                 } else {
                     item.not_mapped(
@@ -2361,6 +2378,27 @@ impl<'a> Mapper<'a> {
                     }
                 }
                 Some((Err((gap, reason)), _)) => item.not_mapped(*gap, reason.clone()),
+                None if field == POLICIES
+                    && self
+                        .options
+                        .bindings
+                        .contains_key(&binding_key(&below.called.place, POLICIES, name)) =>
+                {
+                    let key = binding_key(&below.called.place, POLICIES, name);
+                    let holder = self.options.bindings.get(&key).cloned().unwrap_or_default();
+                    let in_force = self
+                        .options
+                        .bindings
+                        .get(&format!("{key}{IN_FORCE}"))
+                        .is_some_and(|value| value == "true");
+                    item.bound(
+                        &holder,
+                        format!(
+                            "the host holds this policy and states it is {} where the agent runs. NeMo Fabric evaluates no policy",
+                            if in_force { "in force" } else { "not in force" }
+                        ),
+                    )
+                }
                 None => {
                     let gap = match (below.run_by, part_field) {
                         (RunBy::Caller(_), Some(part_field)) if self.evaluate => {
@@ -3731,6 +3769,43 @@ mod tests {
         let (outcome, stopped) = stopped_by(&mut mapped);
         assert_eq!(outcome, PackageOutcome::Stopped);
         assert_eq!(stopped, vec!["agent:/limits/max_parallel"]);
+    }
+
+    #[test]
+    fn a_binding_names_who_holds_a_policy_and_whether_it_is_in_force() {
+        let mut reading = reading(agent(json!({
+            "policies": {
+                "licensed": {"source": "./policies/licensed"},
+                "other": {"source": "./policies/other"}
+            }
+        })));
+        reading.parts = vec![
+            local(PartField::Policies, "licensed"),
+            local(PartField::Policies, "other"),
+        ];
+        let options = AgentPackageOptions {
+            bindings: BTreeMap::from([
+                ("policies.licensed".to_string(), "guardrails:reviewer".to_string()),
+                ("policies.licensed.in_force".to_string(), "true".to_string()),
+            ]),
+            ..AgentPackageOptions::default()
+        };
+
+        let mut mapped = map_with(&reading, base(json!({})), &everything(), &options);
+
+        let licensed = item(&mapped, "agent:/policies/licensed");
+        assert_eq!(licensed.status, DeclaredStatus::Bound);
+        assert_eq!(licensed.bound_to.as_deref(), Some("guardrails:reviewer"));
+        assert!(licensed.detail.as_deref().unwrap().contains("in force"));
+        assert!(!licensed.detail.as_deref().unwrap().contains("not in force"));
+        // A policy no binding names still stops a strict load.
+        assert_eq!(
+            item(&mapped, "agent:/policies/other").status,
+            DeclaredStatus::NotMapped
+        );
+        let (outcome, stopped) = stopped_by(&mut mapped);
+        assert_eq!(outcome, PackageOutcome::Stopped);
+        assert_eq!(stopped, vec!["agent:/policies/other"]);
     }
 
     #[test]
