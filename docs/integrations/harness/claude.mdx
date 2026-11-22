@@ -362,6 +362,17 @@ The model check sees the model this adapter configures for each invocation. A mo
 
 Refer to the [SDK health-check overview](../../sdk/health-checks.mdx) for shared behavior and a comparison of native evidence across adapters.
 
+## A Relay gateway the place provides
+
+With Relay on, the adapter starts a Relay gateway as a child process on a loopback port and points Claude Code's
+model traffic at it. A child shares the agent's user and filesystem, so the agent can reach it. To use a gateway that
+runs apart from the agent, such as another container in the same ECS task or Kubernetes pod, set
+`harness.settings.relay_gateway_url` to its `http` or `https` URL (no credentials, query, or fragment). The adapter
+then starts no gateway and Claude Code sends its model requests to that URL; the answer's `relay_runtime.gateway_mode`
+is `external`, and `child` when the adapter started the gateway. When `CLAUDE_CODE_USE_BEDROCK` is set for the run, the
+adapter names the gateway as `ANTHROPIC_BEDROCK_BASE_URL` and sets `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, so the gateway
+must authenticate to Bedrock itself. Otherwise it sets `ANTHROPIC_BASE_URL`.
+
 ## Private HTTP model gateways with Relay
 
 Relay-enabled runs can set `harness.settings.insecure_http_model_hosts` to an

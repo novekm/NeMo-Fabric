@@ -349,6 +349,11 @@
               ],
               "type": "string"
             },
+            "relay_gateway_url": {
+              "description": "URL of a NeMo Relay gateway the place provides. With NeMo Relay on, the adapter starts no gateway of its own and Claude Code sends its model requests to this URL. Omit to start a gateway as a child of the adapter.",
+              "pattern": "^https?://",
+              "type": "string"
+            },
             "setting_sources": {
               "default": [],
               "description": "Claude settings scopes to load.",
@@ -387,7 +392,7 @@
         "name": "nemo-fabric-adapters-claude",
         "version": "0.8.0"
       },
-      "sha256": "208f94c1460416167ae3491a5ec60fa156747ea97422f5340e461295c04cc3cd",
+      "sha256": "b67dfb32c31fbaca35e05d7fd32bedbdeead1640478a0b0d8d4e3591395b8bc7",
       "source": "adapters/python/claude/claude.fabric-adapter.json"
     },
     "nvidia.fabric.cline": {
