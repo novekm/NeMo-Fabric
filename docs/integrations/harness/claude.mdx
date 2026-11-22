@@ -373,6 +373,25 @@ is `external`, and `child` when the adapter started the gateway. When `CLAUDE_CO
 adapter names the gateway as `ANTHROPIC_BEDROCK_BASE_URL` and sets `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, so the gateway
 must authenticate to Bedrock itself. Otherwise it sets `ANTHROPIC_BASE_URL`.
 
+In external mode the adapter loads no Relay hook plugin, because that plugin's commands trust only a gateway the adapter
+started. Tool calls are still decided: with `harness.settings.nemo_guardrails` set, the adapter's own PreToolUse hook posts
+each call to the NeMo Guardrails hooks server at `/v1/hooks/claude-code`, the same path as without Relay. What is absent in
+this mode is the tool-hook events in Relay's trajectory; read a missing trajectory hook as missing telemetry, not as a
+missing check. The decision record shows the tool decision as a `tool_call` line with the run id.
+
+Every model request carries the run id in an `x-nemo-run-id` request header (Claude Code sends the headers in
+`ANTHROPIC_CUSTOM_HEADERS` on every request, in Bedrock mode too), so a gateway plugin can name the run. The header labels
+a request; it is not a credential. An agent's name and digest for a gateway's checks must come from the gateway's own
+start-up configuration, which the agent cannot change, and not from a header the agent's side sends.
+
+A dynamic Relay plugin that the run's `relay.plugins.dynamic` names is enabled by the adapter before it starts its own
+gateway: a `[[plugins.dynamic]]` record only references the plugin, and Relay keeps whether it is enabled as lifecycle state
+beside the config, checking the trust policy then. The adapter runs `nemo-relay --config <run config> plugins enable <id>`
+and stops the start with `claude_relay_plugin_enable_failed` when Relay refuses, so a plugin's checks are never silently
+absent. An unsigned plugin needs `plugins.policy.overrides.<id>.attestation = "integrity_only"` in the same `plugins` table.
+A gateway the place provides is enabled by whoever starts it. Set `NEMO_RELAY_LOG=info` to see the gateway's
+`bedrock_request` line for each forwarded request.
+
 ## Private HTTP model gateways with Relay
 
 Relay-enabled runs can set `harness.settings.insecure_http_model_hosts` to an

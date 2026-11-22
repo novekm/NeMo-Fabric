@@ -3121,3 +3121,48 @@ def test_a_bad_external_relay_gateway_url_is_refused(value):
     with pytest.raises(adapter.AdapterConfigError) as caught:
         adapter.external_relay_gateway_url({"relay_gateway_url": value})
     assert caught.value.code == "claude_invalid_configuration"
+
+
+def test_dynamic_plugins_are_enabled_before_the_child_gateway_starts(relay_payload, monkeypatch, tmp_path):
+    manifest = tmp_path / "relay-plugin.toml"
+    manifest.write_text('[plugin]\nid = "acme.checker"\nkind = "rust_dynamic"\n', encoding="utf-8")
+    relay, _ = _relay_with_settings(relay_payload, monkeypatch, tmp_path, {})
+    relay.plugin_config["plugins"] = {"dynamic": [{"manifest": str(manifest)}]}
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0)
+
+    started = MagicMock()
+    monkeypatch.setattr(adapter.subprocess, "run", fake_run)
+    monkeypatch.setattr(adapter.relay_gateway, "start_relay_gateway", started)
+    adapter._start_relay_gateway(MagicMock(), relay_payload["base_dir"], relay)
+    assert calls == [[str(relay.gateway.executable), "--config", str(relay.gateway.config_path), "plugins", "enable", "acme.checker"]]
+    started.assert_called_once()
+
+    # A refused enable stops the start: the plugin's checks must not be silently absent.
+    started.reset_mock()
+    monkeypatch.setattr(adapter.subprocess, "run", lambda command, **kwargs: MagicMock(returncode=1))
+    with pytest.raises(adapter.AdapterRelayError) as caught:
+        adapter._start_relay_gateway(MagicMock(), relay_payload["base_dir"], relay)
+    assert caught.value.code == "claude_relay_plugin_enable_failed"
+    started.assert_not_called()
+
+
+def test_the_gateway_run_gets_the_run_id_as_a_request_header():
+    model = adapter.AgentModelConfig(provider="anthropic", model="us.anthropic.claude-haiku-5-5")
+    context = MagicMock()
+    context.environment.env = {"CLAUDE_CODE_USE_BEDROCK": "1"}
+    context.runtime_id = "runtime-1795342069027-237340-2"
+    values = adapter.child_environment(model, context, relay_gateway_url="http://127.0.0.1:43210")
+    assert values["ANTHROPIC_CUSTOM_HEADERS"] == "x-nemo-run-id: runtime-1795342069027-237340-2"
+    # An existing value is kept, and a runtime id that is not a plain identifier sends no header.
+    context.environment.env = {"ANTHROPIC_CUSTOM_HEADERS": "x-team: a"}
+    assert adapter.child_environment(model, context, relay_gateway_url="http://g")["ANTHROPIC_CUSTOM_HEADERS"] == (
+        "x-team: a\nx-nemo-run-id: runtime-1795342069027-237340-2"
+    )
+    context.runtime_id = "bad id\nx-injected: 1"
+    context.environment.env = {}
+    assert not adapter.child_environment(model, context, relay_gateway_url="http://g").get("ANTHROPIC_CUSTOM_HEADERS")
+    assert not adapter.child_environment(model, context).get("ANTHROPIC_CUSTOM_HEADERS")
