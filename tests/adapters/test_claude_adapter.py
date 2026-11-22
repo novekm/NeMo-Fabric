@@ -3166,3 +3166,21 @@ def test_the_gateway_run_gets_the_run_id_as_a_request_header():
     context.environment.env = {}
     assert not adapter.child_environment(model, context, relay_gateway_url="http://g").get("ANTHROPIC_CUSTOM_HEADERS")
     assert not adapter.child_environment(model, context).get("ANTHROPIC_CUSTOM_HEADERS")
+
+
+def test_an_external_gateway_needs_no_relay_cli_in_the_agents_environment(relay_payload, monkeypatch):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("nemo-relay")
+
+    monkeypatch.setattr(adapter.relay_gateway, "resolve_relay_command", missing)
+    monkeypatch.setattr(adapter.relay_gateway, "relay_cli_contract", missing)
+    relay_payload["config"].setdefault("harness", {}).setdefault("settings", {}).update(
+        {"relay_gateway_url": "http://relay-gateway:8200"}
+    )
+    relay = prepare_claude_relay(relay_payload)
+    assert relay.external_gateway is True and relay.gateway.url == "http://relay-gateway:8200"
+    # Without the setting the CLI is still required.
+    relay_payload["config"]["harness"]["settings"].pop("relay_gateway_url")
+    with pytest.raises(adapter.AdapterRelayError) as caught:
+        prepare_claude_relay(relay_payload)
+    assert caught.value.code == "claude_relay_unavailable"
