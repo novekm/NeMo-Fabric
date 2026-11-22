@@ -310,3 +310,19 @@ async def test_a_real_runtime_reports_the_policy_through_the_property(package_di
         assert runtime.sandbox_policy == {"source": "policy_file /p.yaml", "sha256": "sha256:abc"}
     finally:
         await runtime.stop()
+
+
+async def test_a_caller_that_loaded_the_package_itself_starts_it_in_a_sandbox(
+    sandbox_client, package_dir, shim_config, hermes_shim_agent_dir
+):
+    from nemo_fabric import load_agent_package
+
+    client, handle, runtime = sandbox_client
+    report = load_agent_package(package_dir, shim_config, base_dir=hermes_shim_agent_dir, variables={"timeout": 300})
+    started = await client.start_runtime_in_sandbox(
+        report.to_config(), report, ENVIRONMENT,
+        base_dir=report.base_dir, expected_descriptor_sha256="sha256:" + "a" * 64,
+    )
+    assert started is runtime and started._agent_package_report is report
+    assert client.start_runtime_in.await_args.kwargs["expected_descriptor_sha256"] == "sha256:" + "a" * 64
+    assert started._owned_environment == (client, handle)

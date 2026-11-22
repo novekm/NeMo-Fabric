@@ -988,6 +988,59 @@ class Fabric:
         runtime._agent_package_report = report
         return runtime
 
+    async def start_runtime_in_sandbox(
+        self,
+        config: FabricConfig,
+        report: AgentPackageReport,
+        environment: Any,
+        *,
+        base_dir: str | os.PathLike[str] | None = None,
+        expected_descriptor_sha256: str | None = None,
+        session_ref: SessionRef | None = None,
+        overrides: Mapping[str, Any] | None = None,
+        streaming: bool = False,
+    ) -> Runtime:
+        """Start a runtime inside an OpenShell sandbox made for this call.
+
+        For a caller that has already loaded and checked the package itself
+        (``load_agent_package``, its own lock pin, bindings and start check)
+        and holds the mapped ``config`` and the load ``report``. It does what
+        ``start_agent_package(..., environment=...)`` does after the check:
+        resolves the sandbox policy (``settings.policy_yaml``, then
+        ``settings.policy_file``, then the package's own policy part named in
+        ``report``), checks what the host can check, makes the sandbox, waits
+        for the server inside it, and starts the runtime there. Stopping the
+        runtime deletes the sandbox. ``runtime.sandbox_policy`` and
+        ``runtime.owned_environment`` report what was applied.
+
+        Args:
+            config: The mapped config of the loaded package (``report.to_config()``).
+            report: The ``AgentPackageReport`` of that load.
+            environment: An ``EnvironmentConfig`` or mapping for the openshell provider.
+            base_dir: Base directory for resolving relative config paths.
+            expected_descriptor_sha256: Optional adapter descriptor fingerprint.
+            session_ref: Native session to resume.
+            overrides: Runtime-scoped invocation overrides.
+            streaming: Not supported by OpenShell; must be False.
+
+        Raises:
+            FabricConfigError: ``sandbox_requirements_unmet`` naming what is missing.
+            FabricRuntimeError: If the server inside never passes its check or the start fails.
+        """
+
+        runtime = await self._start_package_in_sandbox(
+            config,
+            report,
+            environment,
+            base_dir=base_dir,
+            session_ref=session_ref,
+            overrides=overrides,
+            streaming=streaming,
+            expected_descriptor_sha256=expected_descriptor_sha256,
+        )
+        runtime._agent_package_report = report
+        return runtime
+
     async def _start_package_in_sandbox(
         self,
         mapped: FabricConfig,
@@ -998,6 +1051,7 @@ class Fabric:
         session_ref: SessionRef | None,
         overrides: Mapping[str, Any] | None,
         streaming: bool,
+        expected_descriptor_sha256: str | None = None,
     ) -> Runtime:
         """Make a sandbox for this start, wait for its server, start inside it."""
 
@@ -1070,6 +1124,7 @@ class Fabric:
                     session_ref=session_ref,
                     overrides=overrides,
                     streaming=streaming,
+                    expected_descriptor_sha256=expected_descriptor_sha256,
                 )
             except FabricRuntimeError as error:
                 raise FabricRuntimeError(
@@ -1228,6 +1283,7 @@ class Fabric:
         overrides: Mapping[str, Any] | None = None,
         session_ref: SessionRef | None = None,
         streaming: bool = False,
+        expected_descriptor_sha256: str | None = None,
     ) -> Runtime:
         """Start one stateful runtime in an explicitly prepared or attached environment.
 
@@ -1243,6 +1299,8 @@ class Fabric:
             environment: Handle returned by ``prepare_environment()`` or
                 ``attach_environment()``.
             base_dir: Base directory for resolving relative paths.
+            expected_descriptor_sha256: Optional descriptor fingerprint from host
+                inspection; the start is refused when the adapter descriptor differs.
             session_ref: Native session to resume. Durable sessions
                 require retained storage and adapter support. Omission starts fresh.
             overrides: JSON-compatible runtime-scoped invocation overrides.
@@ -1271,6 +1329,7 @@ class Fabric:
             base_dir=base_dir,
             overrides=overrides,
             streaming=streaming,
+            expected_descriptor_sha256=expected_descriptor_sha256,
         )
 
     async def release_environment(self, environment: EnvironmentHandle) -> None:
