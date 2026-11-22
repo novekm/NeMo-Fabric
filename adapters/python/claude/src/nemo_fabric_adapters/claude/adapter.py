@@ -698,20 +698,29 @@ def prepare_claude_relay(
     if runtime_context.telemetry is None or not runtime_context.telemetry.relay_enabled:
         return None
     command = os.environ.get("FABRIC_TEST_NEMO_RELAY_COMMAND", "nemo-relay")
-    try:
-        executable = relay_gateway.resolve_relay_command(
-            Path(base_dir).resolve(),
-            command,
-        )
-    except FileNotFoundError as error:
-        raise AdapterRelayError(
-            "claude_relay_unavailable",
-            "NeMo Relay CLI executable was not found",
-        ) from error
+    external_url = external_relay_gateway_url(settings or {})
+    if external_url is None:
+        try:
+            executable = relay_gateway.resolve_relay_command(
+                Path(base_dir).resolve(),
+                command,
+            )
+        except FileNotFoundError as error:
+            raise AdapterRelayError(
+                "claude_relay_unavailable",
+                "NeMo Relay CLI executable was not found",
+            ) from error
+    else:
+        # A gateway the place provides needs no Relay CLI in this environment: this adapter starts nothing and stages
+        # no hook plugin, so the CLI's path and version are not used.
+        executable = Path(command)
 
     try:
-        contract = relay_gateway.relay_cli_contract(executable)
-        http_config = relay_http_model_config(settings or {}, contract)
+        http_config = (
+            relay_http_model_config(settings or {}, relay_gateway.relay_cli_contract(executable))
+            if external_url is None
+            else {}
+        )
         plugin_config = common_utils.load_relay_plugin_config(
             {
                 "agent_name": agent_name,
@@ -744,7 +753,6 @@ def prepare_claude_relay(
             "NeMo Relay runtime configuration is unavailable",
         )
 
-    external_url = external_relay_gateway_url(settings or {})
     if external_url is None:
         port = relay_gateway.find_available_tcp_port()
         gateway_bind = f"127.0.0.1:{port}"
