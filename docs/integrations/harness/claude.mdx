@@ -384,6 +384,8 @@ Every model request carries the run id in an `x-nemo-run-id` request header (Cla
 a request; it is not a credential. An agent's name and digest for a gateway's checks must come from the gateway's own
 start-up configuration, which the agent cannot change, and not from a header the agent's side sends.
 
+The same requests carry `x-nemo-relay-session-metadata: {"run_id":"<runtime id>"}`. The Relay gateway merges that object into the metadata of the scope it opens for the Claude Code session, so a Relay plugin that reads scope metadata sees `run_id`. The gateway sets `session_id` there itself, from Claude Code's session header, so the adapter sends none.
+
 A dynamic Relay plugin that the run's `relay.plugins.dynamic` names is enabled by the adapter before it starts its own
 gateway: a `[[plugins.dynamic]]` record only references the plugin, and Relay keeps whether it is enabled as lifecycle state
 beside the config, checking the trust policy then. The adapter runs `nemo-relay --config <run config> plugins enable <id>`

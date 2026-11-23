@@ -3156,11 +3156,17 @@ def test_the_gateway_run_gets_the_run_id_as_a_request_header():
     context.environment.env = {"CLAUDE_CODE_USE_BEDROCK": "1"}
     context.runtime_id = "runtime-1795342069027-237340-2"
     values = adapter.child_environment(model, context, relay_gateway_url="http://127.0.0.1:43210")
-    assert values["ANTHROPIC_CUSTOM_HEADERS"] == "x-nemo-run-id: runtime-1795342069027-237340-2"
+    # The metadata header carries the run id into the scope the gateway opens for the session; the
+    # gateway sets session_id itself, so none is sent.
+    assert values["ANTHROPIC_CUSTOM_HEADERS"] == (
+        "x-nemo-run-id: runtime-1795342069027-237340-2\n"
+        'x-nemo-relay-session-metadata: {"run_id":"runtime-1795342069027-237340-2"}'
+    )
     # An existing value is kept, and a runtime id that is not a plain identifier sends no header.
     context.environment.env = {"ANTHROPIC_CUSTOM_HEADERS": "x-team: a"}
     assert adapter.child_environment(model, context, relay_gateway_url="http://g")["ANTHROPIC_CUSTOM_HEADERS"] == (
-        "x-team: a\nx-nemo-run-id: runtime-1795342069027-237340-2"
+        "x-team: a\nx-nemo-run-id: runtime-1795342069027-237340-2\n"
+        'x-nemo-relay-session-metadata: {"run_id":"runtime-1795342069027-237340-2"}'
     )
     context.runtime_id = "bad id\nx-injected: 1"
     context.environment.env = {}

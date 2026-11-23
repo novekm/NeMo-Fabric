@@ -77,6 +77,9 @@ PERMISSION_MODES = {
 SETTING_SOURCES = {"user", "project", "local"}
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 RUN_ID_HEADER = "x-nemo-run-id"
+# One JSON object the Relay gateway merges into the metadata of the scope it opens for a Claude Code session,
+# which a Relay plugin reads. The gateway sets session_id there itself, from Claude Code's own session header.
+SESSION_METADATA_HEADER = "x-nemo-relay-session-metadata"
 RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 INHERITED_ENV_NAMES = {
     "ANTHROPIC_API_KEY",
@@ -1620,9 +1623,10 @@ def child_environment(
         # name and digest from its own start-up configuration, never from a header the agent's side sends.
         run_id = getattr(runtime_context, "runtime_id", None)
         if isinstance(run_id, str) and RUN_ID_PATTERN.fullmatch(run_id):
-            header = f"{RUN_ID_HEADER}: {run_id}"
+            metadata = json.dumps({"run_id": run_id}, separators=(",", ":"))
+            lines = [f"{RUN_ID_HEADER}: {run_id}", f"{SESSION_METADATA_HEADER}: {metadata}"]
             existing = values.get("ANTHROPIC_CUSTOM_HEADERS", "")
-            values["ANTHROPIC_CUSTOM_HEADERS"] = f"{existing}\n{header}" if existing else header
+            values["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join([existing, *lines] if existing else lines)
     return values
 
 
