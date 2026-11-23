@@ -5,6 +5,7 @@ from pathlib import Path
 from sys import platform
 from typing import cast
 
+import json
 import pytest
 
 import nemo_fabric_adapters.common.relay_hooks as relay_hooks
@@ -138,3 +139,24 @@ def test_codex_tool_wrapper_quotes_windows_python_and_relay_paths(monkeypatch):
         '"C:/Program Files/Python/python.exe" -I "C:/Program Files/Fabric/relay_tool_check.py" '
         '"C:/Relay tools/nemo-relay.exe" hook-forward codex --fail-closed'
     )
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_render_relay_hooks_passes_session_metadata_to_every_hook_command(agent):
+    hooks = relay_hooks.render_relay_hooks(
+        agent, Path("nemo-relay"), {"run_id": "runtime-1-2"}
+    )["hooks"]
+    commands = [
+        hook["command"]
+        for groups in hooks.values()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+    assert commands
+    assert all(
+        command.count("--session-metadata") == 1
+        and """--session-metadata '{"run_id":"runtime-1-2"}'""" in command
+        for command in commands
+    )
+    without = relay_hooks.render_relay_hooks(agent, Path("nemo-relay"))["hooks"]
+    assert "--session-metadata" not in json.dumps(without)

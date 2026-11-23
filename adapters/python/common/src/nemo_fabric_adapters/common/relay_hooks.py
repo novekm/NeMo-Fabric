@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import shlex
 import subprocess
 import sys
@@ -65,8 +66,13 @@ RELAY_TOOL_HOOK_EVENTS: dict[RelayHookAgent, frozenset[str]] = {
 def render_relay_hooks(
     agent: RelayHookAgent,
     executable: Path,
+    session_metadata: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Return the native hook document for one Relay-supported coding agent."""
+    """Return the native hook document for one Relay-supported coding agent.
+
+    ``session_metadata`` is passed to every hook command as ``--session-metadata``. The hook
+    process Claude Code or Codex runs never sees the agent's request headers, and Relay builds
+    the scope of a hook request from that request's own metadata."""
 
     if agent not in ("claude", "codex"):
         raise ValueError(f"unsupported NeMo Relay hook agent {agent!r}")
@@ -81,6 +87,14 @@ def render_relay_hooks(
     else:
         executable_arg = shlex.quote(str(executable))
     command = f"{executable_arg} hook-forward {agent}"
+    if session_metadata:
+        metadata = json.dumps(session_metadata, separators=(",", ":"), sort_keys=True)
+        metadata_arg = (
+            subprocess.list2cmdline([metadata])
+            if platform == "win32"
+            else shlex.quote(metadata)
+        )
+        command = f"{command} --session-metadata {metadata_arg}"
     python_arg = (
         subprocess.list2cmdline([sys.executable.replace("\\", "/")])
         if platform == "win32"

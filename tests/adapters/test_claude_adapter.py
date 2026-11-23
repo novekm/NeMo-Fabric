@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import time
 import tomllib
@@ -869,7 +870,14 @@ def test_prepare_claude_relay_writes_gateway_config_and_complete_hook_plugin(
         "hooks": [
             {
                 "type": "command",
-                "command": f"{executable_arg} hook-forward claude --fail-open",
+                # The hook subprocess never sees the request headers, so the run id is on its command line.
+                "command": f"{executable_arg} hook-forward claude --session-metadata "
+                + (
+                    subprocess.list2cmdline(['{"run_id":"runtime-claude-1"}'])
+                    if sys.platform == "win32"
+                    else """'{"run_id":"runtime-claude-1"}'"""
+                )
+                + " --fail-open",
                 "timeout": 45,
             }
         ]
@@ -3190,3 +3198,12 @@ def test_an_external_gateway_needs_no_relay_cli_in_the_agents_environment(relay_
     with pytest.raises(adapter.AdapterRelayError) as caught:
         prepare_claude_relay(relay_payload)
     assert caught.value.code == "claude_relay_unavailable"
+
+
+def test_the_staged_relay_hook_plugin_carries_the_run_id_on_every_hook_command(tmp_path):
+    plugin = tmp_path / "claude-plugin"
+    adapter._stage_relay_plugin(plugin, Path("/opt/nemo-relay"), {"run_id": "runtime-9-1"})
+    hooks = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
+    assert commands and all("--session-metadata" in c and "runtime-9-1" in c for c in commands)
+    assert "session_id" not in json.dumps(hooks)

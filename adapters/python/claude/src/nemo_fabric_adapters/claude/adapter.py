@@ -635,7 +635,9 @@ def _package_plugins(
     ]
 
 
-def _stage_relay_plugin(plugin_path: Path, executable: Path) -> None:
+def _stage_relay_plugin(
+    plugin_path: Path, executable: Path, session_metadata: dict[str, str] | None = None
+) -> None:
     if plugin_path.exists():
         shutil.rmtree(plugin_path)
     (plugin_path / ".claude-plugin").mkdir(parents=True)
@@ -655,7 +657,7 @@ def _stage_relay_plugin(plugin_path: Path, executable: Path) -> None:
     )
     (plugin_path / "hooks" / "hooks.json").write_text(
         json.dumps(
-            relay_hooks.render_relay_hooks("claude", executable),
+            relay_hooks.render_relay_hooks("claude", executable, session_metadata),
             indent=2,
             sort_keys=True,
         )
@@ -775,7 +777,16 @@ def prepare_claude_relay(
         # The hook plugin's commands trust the gateway this adapter started, and refuse a tool call when they cannot
         # establish that trust with another one, so a gateway the place provides gets no hook plugin.
         if external_url is None:
-            _stage_relay_plugin(plugin_path, executable)
+            # The hook subprocess never sees ANTHROPIC_CUSTOM_HEADERS, so the run id goes on its command line;
+            # the gateway sets session_id itself from Claude Code's session.
+            run_id = getattr(runtime_context, "runtime_id", None)
+            _stage_relay_plugin(
+                plugin_path,
+                executable,
+                {"run_id": run_id}
+                if isinstance(run_id, str) and RUN_ID_PATTERN.fullmatch(run_id)
+                else None,
+            )
     except OSError as error:
         if not _preserve_tmp():
             shutil.rmtree(plugin_path, ignore_errors=True)

@@ -386,6 +386,8 @@ start-up configuration, which the agent cannot change, and not from a header the
 
 The same requests carry `x-nemo-relay-session-metadata: {"run_id":"<runtime id>"}`. The Relay gateway merges that object into the metadata of the scope it opens for the Claude Code session, so a Relay plugin that reads scope metadata sees `run_id`. The gateway sets `session_id` there itself, from Claude Code's session header, so the adapter sends none.
 
+Tool calls reach the gateway through `nemo-relay hook-forward claude` commands that Claude Code runs as subprocesses, and those never see `ANTHROPIC_CUSTOM_HEADERS`. So each hook command in the staged plugin also carries `--session-metadata '{"run_id":"<runtime id>"}'`, and a Relay plugin sees the run id on tool-call rows as well as model rows.
+
 A dynamic Relay plugin that the run's `relay.plugins.dynamic` names is enabled by the adapter before it starts its own
 gateway: a `[[plugins.dynamic]]` record only references the plugin, and Relay keeps whether it is enabled as lifecycle state
 beside the config, checking the trust policy then. The adapter runs `nemo-relay --config <run config> plugins enable <id>`
