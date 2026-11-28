@@ -53,6 +53,7 @@ export interface MemberSpec {
   builtinTools: string[];
   skills: string[];
   mcpServers: Record<string, Record<string, unknown>>;
+  timeoutSeconds?: number;
   maxTurns?: number;
 }
 
@@ -201,7 +202,7 @@ export async function calledAgents(config: AgentConfig, baseDir: string): Promis
       throw new LifecycleError("strands_called_agent_invalid", `${where} needs a description and instructions`);
     }
     for (const field of Object.keys(entry)) {
-      if (!["description", "instructions", "tools", "skills", "plugins", "model", "mcp", "max_turns"].includes(field)) {
+      if (!["description", "instructions", "tools", "skills", "plugins", "model", "mcp", "max_turns", "max_depth", "max_parallel", "timeout_seconds"].includes(field)) {
         throw new LifecycleError("strands_called_agent_invalid", `${where}.${field} is not supported`);
       }
     }
@@ -213,6 +214,18 @@ export async function calledAgents(config: AgentConfig, baseDir: string): Promis
     if (maxTurns !== undefined && (!Number.isSafeInteger(maxTurns) || (maxTurns as number) < 1)) {
       throw new LifecycleError("strands_called_agent_invalid", `${where}.max_turns must be a positive integer`);
     }
+    // Member harnesses have no delegation tools, so their only supported explicit depth is zero.
+    // Calls to all member tools share a single slot, including calls to the same member.
+    if (entry.max_depth !== undefined && entry.max_depth !== 0) {
+      throw new LifecycleError("strands_called_agent_invalid", `${where}.max_depth must be zero for a leaf agent`);
+    }
+    if (entry.max_parallel !== undefined && (!Number.isSafeInteger(entry.max_parallel) || Number(entry.max_parallel) < 1)) {
+      throw new LifecycleError("strands_called_agent_invalid", `${where}.max_parallel must be a positive integer`);
+    }
+    const timeout = entry.timeout_seconds;
+    if (timeout !== undefined && (!Number.isSafeInteger(timeout) || Number(timeout) < 1 || Number(timeout) > 2147483)) {
+      throw new LifecycleError("strands_called_agent_invalid", `${where}.timeout_seconds must fit a positive timer`);
+    }
     const model = memberModel(entry.model, where);
     members.push({
       name,
@@ -223,6 +236,7 @@ export async function calledAgents(config: AgentConfig, baseDir: string): Promis
       builtinTools: listed === undefined ? [] : strandsTools(listed as string[], where),
       skills: await memberSkills(entry, baseDir, where),
       mcpServers: memberServers(entry.mcp, where),
+      ...(typeof timeout === "number" ? { timeoutSeconds: timeout } : {}),
       ...(maxTurns === undefined ? {} : { maxTurns: maxTurns as number }),
     });
   }
@@ -359,6 +373,7 @@ export class FabricGovernance extends InterventionHandler {
 
 const AGENT_TS = `import { readFileSync } from 'node:fs'
 import { createHarness } from '@strands-agents/harness'
+import { Tool, type ToolContext, type ToolStreamGenerator } from '@strands-agents/sdk'
 import { FabricGovernance } from './governance.ts'
 
 const spec = JSON.parse(readFileSync(new URL('../spec.json', import.meta.url), 'utf8'))
@@ -371,6 +386,33 @@ function interventions(agent: string, maxTurns?: number): unknown[] {
   }
   if (spec.cedarPolicy) list.push(spec.cedarPolicy)
   return list
+}
+
+// The lead alone owns the member tools. Its one shared slot stays occupied through the
+// completion of the real child stream, including cancellation and cleanup.
+let memberActive = false
+class MemberTool extends Tool {
+  readonly name: string
+  readonly description: string
+  readonly toolSpec: Tool['toolSpec']
+  constructor(private readonly child: Tool, private readonly timeout?: number) {
+    super()
+    this.name = child.name
+    this.description = child.description
+    this.toolSpec = child.toolSpec
+  }
+  override async *stream(context: ToolContext): ToolStreamGenerator {
+    if (memberActive) throw new Error('Another member of this team is still running.')
+    memberActive = true
+    try {
+      const cancelSignal = this.timeout === undefined ? context.cancelSignal :
+        AbortSignal.any([context.cancelSignal, AbortSignal.timeout(this.timeout * 1000)])
+      cancelSignal.throwIfAborted()
+      return yield* this.child.stream({ ...context, cancelSignal })
+    } finally {
+      memberActive = false
+    }
+  }
 }
 
 const members = []
@@ -389,7 +431,7 @@ for (const member of spec.members) {
     memory: false,
     backgroundTasks: false,
   } as any)
-  members.push(called.asTool())
+  members.push(new MemberTool(called.asTool(), member.timeoutSeconds))
 }
 
 export const agent = await createHarness({
@@ -439,7 +481,16 @@ export async function buildSpec(
     trace?: string | undefined;
   },
 ): Promise<ProjectSpec> {
-  const members = await calledAgents(input.config, input.baseDir);
+  const declared = await calledAgents(input.config, input.baseDir);
+  // An explicitly offered model gateway owns every inference request for this runtime.
+  // A member's Bedrock default otherwise causes the SDK to use its own AWS credentials.
+  const endpoint = input.config.models?.default?.base_url;
+  const members = endpoint == null ? declared : declared.map((member) => {
+    if (parts.model === undefined || !parts.model.startsWith("litellm/")) {
+      throw new LifecycleError("strands_model_invalid", "The model gateway must supply a model for every team member");
+    }
+    return { ...member, model: parts.model };
+  });
   const maxTurns = input.config.runtime?.max_turns;
   return {
     lead: {

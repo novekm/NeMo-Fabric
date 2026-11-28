@@ -228,3 +228,83 @@ test("a tool call asked of a hooks server names the runtime, the agent and its d
   assert.equal(seen[0].headers["x-nemo-agent-digest"], "sha256:abc");
   assert.equal(seen[0].body.tool_use_id, "call-1");
 });
+
+test("native member calls share a slot, preserve caller cancellation and honor their own deadlines", async (t) => {
+  const dir = await folder(t);
+  const project = join(dir, "project");
+  const config = { extensions: { "nemo_fabric.agents.v1": {} } };
+  for (const name of ["first", "second"]) {
+    config.extensions["nemo_fabric.agents.v1"][name] = {
+      description: name, instructions: "Reply.", max_turns: 2, timeout_seconds: 1,
+      max_depth: 0, max_parallel: 1,
+    };
+  }
+  const spec = await buildSpec({ baseDir: dir, config }, parts());
+  await writeProject(project, spec);
+  const emitted = join(project, "agent");
+  for (const name of ["agent", "governance"]) {
+    const src = (await readFile(join(emitted, name + ".ts"), "utf8")).replace("./governance.ts", "./governance.mjs");
+    const compiled = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
+    await writeFile(join(emitted, name + ".mjs"), compiled.outputText);
+  }
+  const prefix = join(project, "node_modules", "@strands-agents");
+  for (const [name, source] of Object.entries({
+    sdk: "export class Tool {}\nexport class InterventionHandler {}",
+    harness: `export async function createHarness(options) {
+      if (options.tools) return options;
+      if ((options.tools ?? []).length) throw new Error("recursive member tools");
+      return {asTool: () => {
+        const name = options.name;
+        return {name, description: name, toolSpec: {name}, async *stream(ctx) {
+          yield ctx.cancelSignal;
+          await new Promise((resolve) => ctx.cancelSignal.aborted ? resolve() :
+            ctx.cancelSignal.addEventListener("abort", resolve, {once: true}));
+          return ctx.cancelSignal.reason.name;
+        }}
+      }}
+    }`,
+  })) {
+    const path = join(prefix, name);
+    await mkdir(path, {recursive: true});
+    await writeFile(join(path, "package.json"), JSON.stringify({ name, type: "module", exports: "./index.js" }));
+    await writeFile(join(path, "index.js"), source);
+  }
+  const { agent } = await import(pathToFileURL(join(emitted, "agent.mjs")).href);
+  const outer = new AbortController();
+  const ctx = {cancelSignal: outer.signal};
+  const [first, second] = agent.tools;
+  const active = first.stream(ctx);
+  const { value: deadline } = await active.next();
+  assert.equal(deadline.aborted, false);
+  await assert.rejects(second.stream(ctx).next(), /still running/u);
+  // AbortSignal.timeout does not keep the event loop alive.
+  const keepAlive = setTimeout(() => {}, 2000);
+  try {
+    assert.deepEqual(await active.next(), {done: true, value: "TimeoutError"});
+  } finally {
+    clearTimeout(keepAlive);
+  }
+  const next = second.stream(ctx);
+  await next.next();
+  outer.abort();
+  assert.deepEqual(await next.next(), {done: true, value: "AbortError"});
+  config.extensions["nemo_fabric.agents.v1"].first.max_depth = 1;
+  await assert.rejects(buildSpec({baseDir: dir, config}, parts()), /leaf agent/u);
+});
+
+test("a platform model gateway receives model calls from every native member", async (t) => {
+  const dir = await folder(t);
+  const input = {
+    baseDir: dir,
+    config: {
+      models: {default: {provider: "openai", model: "gateway-model", base_url: "https://gateway.example.invalid/v1"}},
+      extensions: {"nemo_fabric.agents.v1": {member: {
+        description: "A team member", instructions: "Answer the request.", model: {provider: "bedrock", model: "member-model"},
+      }}},
+    },
+  };
+  const spec = await buildSpec(input, parts({model: "litellm/gateway-model"}));
+  assert.equal(spec.lead.model, "litellm/gateway-model");
+  assert.equal(spec.members[0].model, spec.lead.model);
+  await assert.rejects(buildSpec(input, parts()), /model gateway/u);
+});

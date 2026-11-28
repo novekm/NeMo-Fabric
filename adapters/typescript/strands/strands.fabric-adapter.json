@@ -259,6 +259,18 @@
                 ],
                 "additionalProperties": false
               },
+              "max_depth": {
+                "const": 0
+              },
+              "max_parallel": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "timeout_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483
+              },
               "max_turns": {
                 "type": "integer",
                 "minimum": 1

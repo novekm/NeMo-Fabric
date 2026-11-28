@@ -2022,6 +2022,21 @@ impl<'a> Mapper<'a> {
             };
             entry.tools.insert(builtin.to_string(), kept);
         }
+        // Some harnesses can enforce delegation limits on native called agents. Offer each
+        // limit separately. An older descriptor retains its previous unmapped result.
+        for field in ["max_depth", "max_parallel"] {
+            if let Some(value) = called.limits.get(field).and_then(whole_number) {
+                let mut with = members.clone();
+                with.insert(field.to_string(), Value::from(value));
+                if offer(self, &with).is_ok() {
+                    members = with;
+                    entry.delegation_limits.insert(
+                        field.to_string(),
+                        Ok(format!("{AGENTS_KEY}.{name}.{field}")),
+                    );
+                }
+            }
+        }
         // The agent's own time limit.
         if let Some(seconds) = called.limits.get("timeout_seconds").and_then(whole_number) {
             let mut with = members.clone();
@@ -2355,6 +2370,9 @@ impl<'a> Mapper<'a> {
                     .max_turns
                     .as_ref()
                     .map(|limit| (&limit.kept, Some(limit.detail()))),
+                (RunBy::Harness(entry), "limits", "max_depth" | "max_parallel") => {
+                    entry.delegation_limits.get(name).map(|kept| (kept, None))
+                }
                 (RunBy::Harness(entry), "limits", "timeout_seconds") => {
                     entry.timeout.as_ref().map(|kept| (kept, None))
                 }
@@ -2659,6 +2677,8 @@ struct CalledEntry {
     /// The agent's own time limit in seconds, as offered: the config path, or
     /// why the entry does not carry it.
     timeout: Option<Offered>,
+    /// Native delegation limits the selected adapter explicitly accepted for this member.
+    delegation_limits: BTreeMap<String, Offered>,
     /// The model the agent names, as `provider::name`, as offered.
     model: Option<Offered>,
     /// Each connector of the agent, by the connector's key: the config path of
