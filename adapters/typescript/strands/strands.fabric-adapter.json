@@ -60,6 +60,13 @@
         "type": "string",
         "minLength": 1
       },
+      "bedrock_http_version": {
+        "enum": [
+          "1.1",
+          "2"
+        ],
+        "description": "HTTP version of the Amazon Bedrock client. 1.1 is for a TLS-inspecting egress proxy that offers no HTTP/2, such as an OpenShell sandbox's."
+      },
       "nemo_guardrails": {
         "type": "object",
         "properties": {
@@ -71,6 +78,9 @@
             "type": "string"
           },
           "agent_digest": {
+            "type": "string"
+          },
+          "sandbox_name": {
             "type": "string"
           },
           "timeout_seconds": {

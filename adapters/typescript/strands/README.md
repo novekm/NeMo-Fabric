@@ -100,6 +100,7 @@ Query the endpoint's model catalog for its served ID. Strands does not provide a
 | `builtin_tools` | `shell`, `read`, `write`, `edit` | Select from these tools and `web_fetch`; an empty list disables these tools. |
 | `max_invocations` | `100` | Maximum dispatched invocations in one conversation, from 1 to 10,000. Start a new runtime when exhausted; history is not silently reset. |
 | `insecure_http_model_hosts` | `[]` | Explicit hostnames or IPs allowed for HTTP model endpoints outside loopback. |
+| `bedrock_http_version` | `"2"` | `"1.1"` makes every AWS SDK client in the Strands CLI use HTTP/1.1. Off unless set. See [The HTTP/1.1 shim](#the-http11-shim). |
 
 Skills come from NeMo Fabric's normalized `skills.paths`. Each path is one skill folder that holds `SKILL.md`, and the adapter passes them to the CLI as `--skills`. With no paths, skills are off and the CLI's own skill discovery stays disabled. A path that is missing or holds no `SKILL.md` fails startup with `strands_skill_invalid`.
 
@@ -194,3 +195,15 @@ forbid(principal, action == Action::"read", resource) when { context.input.path 
 ```
 
 The adapter adds `permit(principal, action, resource);` first, so a policy file lists only what it forbids.
+
+## The HTTP/1.1 shim
+
+**What it does.** With `harness.settings.bedrock_http_version = "1.1"` the adapter writes a small CommonJS file into the runtime's private home folder and starts the Strands CLI with `NODE_OPTIONS=--require=<that file>`. The file wraps Node's module loader: every time the process loads `@smithy/node-http-handler`, it hands back a copy of that module whose `NodeHttp2Handler` is the module's own `NodeHttpHandler`. Every AWS SDK client in the CLI process (the agent's model, memory extraction, model discovery) then talks HTTP/1.1. Nothing on disk in the CLI's install is changed, nothing happens unless the setting is `"1.1"`, and the source of the shim is the exported constant `BEDROCK_HTTP1_SHIM` in `src/strands-acp.ts`, covered by a test that runs it in a real Node process.
+
+**Why.** The AWS SDK for JavaScript's Bedrock runtime client speaks HTTP/2 only. An OpenShell sandbox sends its HTTPS through an egress proxy that inspects TLS and offers no HTTP/2 in ALPN, so the handshake fails with `tlsv1 alert no application protocol` and every model call from inside the sandbox fails. Over HTTP/1.1 the same proxy works, including its substitution of a provider credential into the `Authorization` header.
+
+**It is a runtime patch of a dependency.** Treat it as a workaround, not a feature. It relies on the CLI loading the handler through CommonJS (true for `@strands-agents/cli` 0.4.0) and does nothing for an ESM load.
+
+**Remove it** when the OpenShell egress proxy offers HTTP/2, or when the Strands CLI takes a client or request-handler option. Both are to be raised upstream: an issue for OpenShell (the proxy offers no `h2` ALPN) and a request for the Strands CLI (a way to choose the HTTP version of its Bedrock clients). When either lands, delete the shim, the setting, its descriptor entry and the test.
+
+The adapter also passes `NODE_EXTRA_CA_CERTS` (a CA bundle path, not a secret) to the CLI so Node trusts the proxy's certificate authority; that is separate from the shim and stays.

@@ -308,3 +308,10 @@ test("a platform model gateway receives model calls from every native member", a
   assert.equal(spec.members[0].model, spec.lead.model);
   await assert.rejects(buildSpec(input, parts()), /model gateway/u);
 });
+
+test("bedrock_http_version 1.1 is accepted and anything else but 2 is refused", () => {
+  assert.equal(selectSettings({ harness: { settings: { bedrock_http_version: "1.1" } } }).bedrockHttp1, true);
+  assert.equal(selectSettings({ harness: { settings: { bedrock_http_version: "2" } } }).bedrockHttp1, undefined);
+  assert.equal(selectSettings({ harness: { settings: {} } }).bedrockHttp1, undefined);
+  assert.throws(() => selectSettings({ harness: { settings: { bedrock_http_version: "3" } } }), (e) => e.code === "strands_settings_invalid");
+});

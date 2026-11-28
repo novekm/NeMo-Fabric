@@ -19,10 +19,13 @@ export interface StrandsSettings {
   insecureHosts: string[];
   cedarPolicy?: string;
   traceFile?: string;
+  /** Use the HTTP/1.1 request handler for Amazon Bedrock models (behind a proxy that offers no HTTP/2). */
+  bedrockHttp1?: boolean;
   guardrails?: {
     url: string;
     agent_name?: string;
     agent_digest?: string;
+    sandbox_name?: string;
     timeout_seconds?: number;
   };
 }
@@ -48,6 +51,7 @@ export function selectSettings(config: AgentConfig): StrandsSettings {
           "cedar_policy",
           "nemo_guardrails",
           "trace_file",
+          "bedrock_http_version",
         ].includes(name),
     )
   ) {
@@ -87,6 +91,13 @@ export function selectSettings(config: AgentConfig): StrandsSettings {
       "Strands harness settings are invalid",
     );
   }
+  const httpVersion = settings.bedrock_http_version;
+  if (httpVersion !== undefined && httpVersion !== "1.1" && httpVersion !== "2") {
+    throw new LifecycleError(
+      "strands_settings_invalid",
+      "Strands harness settings are invalid",
+    );
+  }
   const guardrails = settings.nemo_guardrails;
   if (
     guardrails !== undefined &&
@@ -95,7 +106,7 @@ export function selectSettings(config: AgentConfig): StrandsSettings {
       !/^https?:\/\//u.test(guardrails.url) ||
       Object.keys(guardrails).some(
         (name) =>
-          !["url", "agent_name", "agent_digest", "timeout_seconds"].includes(name),
+          !["url", "agent_name", "agent_digest", "sandbox_name", "timeout_seconds"].includes(name),
       ))
   ) {
     throw new LifecycleError(
@@ -109,6 +120,7 @@ export function selectSettings(config: AgentConfig): StrandsSettings {
     insecureHosts: insecureHttpModelHosts(settings, "strands_settings_invalid"),
     ...(cedar === undefined ? {} : { cedarPolicy: cedar }),
     ...(trace === undefined ? {} : { traceFile: trace }),
+    ...(httpVersion === "1.1" ? { bedrockHttp1: true } : {}),
     ...(guardrails === undefined
       ? {}
       : { guardrails: guardrails as StrandsSettings["guardrails"] }),

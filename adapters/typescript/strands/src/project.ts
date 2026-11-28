@@ -42,6 +42,8 @@ export interface GuardrailsSetting {
   run_id?: string;
   /** The id a host saves for this session, sent as `x-nemo-session-id`. */
   session_id?: string;
+  /** The sandbox the run is in, sent as x-nemo-sandbox so a decision can be joined to it. */
+  sandbox_name?: string;
   timeout_seconds?: number;
 }
 
@@ -298,7 +300,7 @@ export class FabricGovernance extends InterventionHandler {
   constructor(
     private readonly agent: string,
     private readonly maxTurns: number | undefined,
-    private readonly guardrails: { url: string; agent_name?: string; agent_digest?: string; run_id?: string; session_id?: string; timeout_seconds?: number } | undefined,
+    private readonly guardrails: { url: string; agent_name?: string; agent_digest?: string; run_id?: string; session_id?: string; sandbox_name?: string; timeout_seconds?: number } | undefined,
     private readonly trace: string | undefined,
     private readonly delegates: readonly string[]
   ) {
@@ -338,6 +340,7 @@ export class FabricGovernance extends InterventionHandler {
     if (guardrails.agent_digest) headers['x-nemo-agent-digest'] = guardrails.agent_digest
     if (guardrails.run_id) headers['x-nemo-run-id'] = guardrails.run_id
     if (guardrails.session_id) headers['x-nemo-session-id'] = guardrails.session_id
+    if (guardrails.sandbox_name) headers['x-nemo-sandbox'] = guardrails.sandbox_name
     const name = event.toolUse.name
     const input = typeof event.toolUse.input === 'object' && event.toolUse.input !== null ? { ...(event.toolUse.input as object) } : {}
     try {

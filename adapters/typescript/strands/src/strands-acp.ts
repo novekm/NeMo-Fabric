@@ -264,6 +264,25 @@ async function command(
   return { command: "strands", args: [] };
 }
 
+/**
+ * Loaded into the Strands CLI with `node --require`. Every CommonJS load of `@smithy/node-http-handler` gets its
+ * HTTP/2 handler replaced by its HTTP/1.1 handler, so each AWS SDK client in the process (the agent's model, memory
+ * extraction, model discovery) talks HTTP/1.1.
+ */
+export const BEDROCK_HTTP1_SHIM = `'use strict'
+const Module = require('node:module')
+const load = Module._load
+const patched = new Map()
+Module._load = function (request) {
+  const exported = load.apply(this, arguments)
+  if (request !== '@smithy/node-http-handler' || !exported || !exported.NodeHttp2Handler || !exported.NodeHttpHandler) {
+    return exported
+  }
+  if (!patched.has(exported)) patched.set(exported, { ...exported, NodeHttp2Handler: exported.NodeHttpHandler })
+  return patched.get(exported)
+}
+`;
+
 export class StrandsAcpSessionFactory implements StrandsSessionFactory {
   async create(input: AdapterStartInput): Promise<StrandsSessionHandle> {
     const workspace = await workspacePath(input);
@@ -308,6 +327,12 @@ export class StrandsAcpSessionFactory implements StrandsSessionFactory {
       environment.NO_COLOR = "1";
       environment.STRANDS_CLI_TELEMETRY = "off";
       environment.STRANDS_CLI_MCP_DISCOVERY = "off";
+      if (settings.bedrockHttp1) {
+        // The AWS SDK's Bedrock client speaks HTTP/2 only; an egress proxy that offers no HTTP/2 refuses it.
+        const shim = join(home, "bedrock-http1.cjs");
+        await writeFile(shim, BEDROCK_HTTP1_SHIM, { mode: 0o600 });
+        environment.NODE_OPTIONS = `${environment.NODE_OPTIONS ? `${environment.NODE_OPTIONS} ` : ""}--require=${shim}`;
+      }
       await mkdir(join(home, ".strands/cli"), { recursive: true });
       await writeFile(
         join(home, ".strands/cli/config.json"),

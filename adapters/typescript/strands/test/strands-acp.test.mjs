@@ -373,3 +373,21 @@ test("health reports an owned ACP child exit before another invocation", { timeo
   assert.equal(result.activity, "stopped");
   assert.ok(Number.isFinite(Date.parse(result.observed_at)));
 });
+
+test("the HTTP/1.1 shim swaps the HTTP/2 handler of every load of @smithy/node-http-handler", async (t) => {
+  const { BEDROCK_HTTP1_SHIM } = await import("../dist/strands-acp.js");
+  const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "http1-shim-"));
+  await mkdir(join(dir, "node_modules/@smithy/node-http-handler"), { recursive: true });
+  await writeFile(
+    join(dir, "node_modules/@smithy/node-http-handler/index.js"),
+    "class NodeHttpHandler { static create() { return 'h1' } }\nclass NodeHttp2Handler { static create() { return 'h2' } }\nmodule.exports = { NodeHttpHandler, NodeHttp2Handler, other: 1 }\n",
+  );
+  await writeFile(join(dir, "shim.cjs"), BEDROCK_HTTP1_SHIM);
+  await writeFile(join(dir, "use.cjs"), "const m = require('@smithy/node-http-handler'); console.log(m.NodeHttp2Handler.create(), m.NodeHttpHandler.create(), m.other)\n");
+  assert.equal(execFileSync(process.execPath, ["--require", join(dir, "shim.cjs"), join(dir, "use.cjs")], { cwd: dir }).toString().trim(), "h1 h1 1");
+  assert.equal(execFileSync(process.execPath, [join(dir, "use.cjs")], { cwd: dir }).toString().trim(), "h2 h1 1");
+});

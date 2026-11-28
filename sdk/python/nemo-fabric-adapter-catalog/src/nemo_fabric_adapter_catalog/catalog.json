@@ -4666,6 +4666,13 @@
         "settings_schema": {
           "additionalProperties": false,
           "properties": {
+            "bedrock_http_version": {
+              "description": "HTTP version of the Amazon Bedrock client. 1.1 is for a TLS-inspecting egress proxy that offers no HTTP/2, such as an OpenShell sandbox's.",
+              "enum": [
+                "1.1",
+                "2"
+              ]
+            },
             "builtin_tools": {
               "items": {
                 "enum": [
@@ -4705,6 +4712,9 @@
                 "agent_name": {
                   "type": "string"
                 },
+                "sandbox_name": {
+                  "type": "string"
+                },
                 "timeout_seconds": {
                   "exclusiveMinimum": 0,
                   "type": "number"
@@ -4732,7 +4742,7 @@
         "name": "nemo-fabric-adapters-strands",
         "version": "0.8.0"
       },
-      "sha256": "c47cbbbdf39499f9066b1434a7c679be6cd95fc3a9310e7e9eb68a5f168be3b3",
+      "sha256": "2b4bf2815feca927602a8fb1ee02d90a59016d6fa913196a7bd67696bf63a3f2",
       "source": "adapters/typescript/strands/strands.fabric-adapter.json"
     }
   },
