@@ -342,6 +342,7 @@ export class FabricGovernance extends InterventionHandler {
     if (guardrails.session_id) headers['x-nemo-session-id'] = guardrails.session_id
     if (guardrails.sandbox_name) headers['x-nemo-sandbox'] = guardrails.sandbox_name
     const name = event.toolUse.name
+    const isDelegation = this.delegates.includes(name)
     const input = typeof event.toolUse.input === 'object' && event.toolUse.input !== null ? { ...(event.toolUse.input as object) } : {}
     try {
       const response = await fetch(endpoint, {
@@ -349,8 +350,8 @@ export class FabricGovernance extends InterventionHandler {
         headers,
         body: JSON.stringify({
           hook_event_name: 'PreToolUse',
-          tool_name: this.delegates.includes(name) ? 'Task' : (CLAUDE_NAMES[name] ?? name),
-          tool_input: input,
+          tool_name: isDelegation ? 'Task' : (CLAUDE_NAMES[name] ?? name),
+          tool_input: isDelegation ? { ...input, subagent_type: name } : input,
           tool_use_id: event.toolUse.toolUseId ?? '',
         }),
         signal: AbortSignal.timeout((guardrails.timeout_seconds ?? 30) * 1000),

@@ -189,7 +189,9 @@ test("a tool call asked of a hooks server names the runtime, the agent and its d
     request.on("end", () => {
       seen.push({ headers: request.headers, body: JSON.parse(body) });
       response.setHeader("content-type", "application/json");
-      response.end("{}");
+      const { tool_name, tool_input } = seen.at(-1).body;
+      response.end(JSON.stringify(tool_name === "Task" && tool_input.subagent_type === "coder"
+        ? { hookSpecificOutput: { permissionDecision: "deny" } } : {}));
     });
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
@@ -217,7 +219,7 @@ test("a tool call asked of a hooks server names the runtime, the agent and its d
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
   await writeFile(join(project, "agent", "governance.mjs"), compiled.outputText);
   const { FabricGovernance } = await import(pathToFileURL(join(project, "agent", "governance.mjs")).href);
-  const governance = new FabricGovernance("demo", undefined, spec.guardrails, undefined, []);
+  const governance = new FabricGovernance("demo", undefined, spec.guardrails, undefined, ["reviewer", "coder"]);
   const outcome = await governance.beforeToolCall({ toolUse: { name: "read", input: { path: "a" }, toolUseId: "call-1" } });
 
   assert.equal(outcome.type, "proceed");
@@ -227,6 +229,15 @@ test("a tool call asked of a hooks server names the runtime, the agent and its d
   assert.equal(seen[0].headers["x-nemo-agent-name"], "demo");
   assert.equal(seen[0].headers["x-nemo-agent-digest"], "sha256:abc");
   assert.equal(seen[0].body.tool_use_id, "call-1");
+  assert.deepEqual(seen[0].body.tool_input, { path: "a" });
+
+  const delegate = (name, claimedName) => governance.beforeToolCall({
+    toolUse: { name, input: { prompt: "Inspect the change", subagent_type: claimedName } },
+  });
+  assert.equal((await delegate("reviewer", "coder")).type, "proceed");
+  assert.equal((await delegate("coder", "reviewer")).type, "deny");
+  assert.equal(seen[2].body.tool_name, "Task");
+  assert.deepEqual(seen[2].body.tool_input, { prompt: "Inspect the change", subagent_type: "coder" });
 });
 
 test("native member calls share a slot, preserve caller cancellation and honor their own deadlines", async (t) => {
