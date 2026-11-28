@@ -82,6 +82,8 @@
         "minimum": 1,
         "description": "Size limit the Claude Agent SDK applies to one JSON message from Claude Code. Omit to use the SDK default."
       },
+      "max_subagent_depth": {"type": "integer", "minimum": 0, "maximum": 1},
+      "max_concurrent_subagents": {"type": "integer", "minimum": 1, "maximum": 10000},
       "permission_mode": {
         "type": "string",
         "enum": [
@@ -102,6 +104,7 @@
             "pattern": "^https?://",
             "description": "The NeMo Guardrails hooks server, such as http://127.0.0.1:8100."
           },
+          "api_key_env": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Environment variable holding a dedicated bearer for authenticated Guardrails hook requests."},
           "agent_name": {
             "type": "string",
             "minLength": 1,
@@ -171,6 +174,9 @@
               "description": {"type": "string", "minLength": 1},
               "instructions": {"type": "string", "minLength": 1},
               "max_turns": {"type": "integer", "minimum": 1},
+              "max_depth": {"const": 0},
+              "max_parallel": {"type": "integer", "minimum": 1},
+              "timeout_seconds": {"type": "number", "exclusiveMinimum": 0},
               "tools": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
@@ -193,6 +199,7 @@
                 "additionalProperties": false
               }
             },
+            "dependentRequired": {"max_parallel": ["max_depth"]},
             "required": ["description", "instructions"],
             "additionalProperties": false
           }

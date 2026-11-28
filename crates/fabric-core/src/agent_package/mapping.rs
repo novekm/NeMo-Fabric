@@ -36,8 +36,8 @@ use super::report::{
     ModelReport,
 };
 use crate::config::{
-    AdapterConfigField, FabricConfig, InstructionConfig, InstructionMode, McpServerConfig,
-    SkillConfig, SkillDirectory,
+    AdapterConfigField, FabricConfig, HarnessConfig, InstructionConfig, InstructionMode,
+    McpServerConfig, SkillConfig, SkillDirectory,
 };
 use crate::error::Result;
 
@@ -81,6 +81,7 @@ pub(super) fn unmapped_items(
         instruction_modes: Vec::new(),
         skill_entries: Vec::new(),
         extension_schema: None,
+        settings_schema: None,
     };
     let mut mapper = Mapper::new(
         reading,
@@ -796,7 +797,23 @@ impl<'a> Mapper<'a> {
         let merged = self.reading.agent.get("limits").and_then(Value::as_object);
         let mut turns = None;
         let mut timeout = None;
+        let mut depth = None;
+        let mut parallel = None;
         if self.evaluate {
+            if let Some(value) = merged.and_then(|limits| limits.get("max_depth")) {
+                depth = self.delegation_limit(
+                    "max_subagent_depth",
+                    "harness.settings.max_subagent_depth",
+                    value,
+                );
+            }
+            if let Some(value) = merged.and_then(|limits| limits.get("max_parallel")) {
+                parallel = self.delegation_limit(
+                    "max_concurrent_subagents",
+                    "harness.settings.max_concurrent_subagents",
+                    value,
+                );
+            }
             if let Some(value) = merged.and_then(|limits| limits.get("max_turns")) {
                 turns = Some(self.max_turns(value));
             }
@@ -819,6 +836,8 @@ impl<'a> Mapper<'a> {
                     let outcome = match key.as_str() {
                         "max_turns" => turns.as_ref(),
                         "timeout_seconds" => timeout.as_ref(),
+                        "max_depth" => depth.as_ref(),
+                        "max_parallel" => parallel.as_ref(),
                         _ => None,
                     };
                     item = match outcome {
@@ -847,6 +866,51 @@ impl<'a> Mapper<'a> {
                 self.items.push(item);
             }
         }
+    }
+
+    /// Map a delegation bound only when the adapter explicitly accepts it.
+    fn delegation_limit(
+        &mut self,
+        key: &str,
+        path: &'static str,
+        value: &Value,
+    ) -> Option<LimitOutcome> {
+        let mut settings = self
+            .config
+            .harness
+            .as_ref()
+            .map(|h| h.settings.clone())
+            .unwrap_or_default();
+        let package = whole_number(value)?;
+        let caller = settings.get(key).and_then(Value::as_u64);
+        let limit = caller.map_or(package, |n| n.min(package));
+        settings.insert(key.to_string(), Value::from(limit));
+        if !self.support.accepts_setting(key, &settings)? {
+            return Some(LimitOutcome::NotMapped {
+                gap: MappingGap::AdapterDoesNotAccept,
+                detail: format!("the adapter does not accept {limit} for {path}"),
+            });
+        }
+        if caller.is_some_and(|n| n != package) {
+            self.note(
+                NoteCode::LimitLowered,
+                path,
+                format!("the smaller of the caller and package limits, {limit}, applies"),
+            );
+        }
+        self.config
+            .harness
+            .get_or_insert_with(|| HarnessConfig {
+                adapter_id: self.support.adapter_id.clone(),
+                resolution: None,
+                settings: Map::new(),
+                extensions: BTreeMap::new(),
+            })
+            .settings = settings;
+        Some(LimitOutcome::Mapped {
+            path,
+            detail: format!("the harness enforces {limit}"),
+        })
     }
 
     /// A number the format accepts and NeMo Fabric cannot hold is not a
@@ -3077,6 +3141,7 @@ mod tests {
             instruction_modes: modes.to_vec(),
             skill_entries: Vec::new(),
             extension_schema: None,
+            settings_schema: None,
         }
     }
 
@@ -3749,6 +3814,44 @@ mod tests {
                 "agent:/limits/max_parallel",
                 "agent:/limits/max_total_tokens"
             ]
+        );
+    }
+
+    #[test]
+    fn delegation_settings_accept_declared_ranges_and_keep_the_smaller_limit() {
+        let support = AdapterSupport {
+            settings_schema: Some(ExtensionSchema::new(
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "max_subagent_depth": {"type": "integer", "maximum": 1},
+                        "max_concurrent_subagents": {"type": "integer", "minimum": 1}
+                    }
+                })
+                .as_object()
+                .unwrap(),
+            )),
+            ..everything()
+        };
+        let declared = reading(agent(
+            json!({"limits": {"max_depth": 1, "max_parallel": 3}}),
+        ));
+        let caller = base(
+            json!({"harness": {"adapter_id": "test.adapter", "settings": {"max_concurrent_subagents": 2}}}),
+        );
+        let mapped = map_with(&declared, caller, &support, &AgentPackageOptions::default());
+        let settings = &mapped.config.harness.as_ref().unwrap().settings;
+        assert_eq!(settings["max_subagent_depth"], 1);
+        assert_eq!(settings["max_concurrent_subagents"], 2);
+        assert_eq!(
+            item(&mapped, "agent:/limits/max_parallel").status,
+            DeclaredStatus::Mapped
+        );
+        let too_deep = reading(agent(json!({"limits": {"max_depth": 2}})));
+        let refused = map(&too_deep, &support);
+        assert_eq!(
+            item(&refused, "agent:/limits/max_depth").gap,
+            Some(MappingGap::AdapterDoesNotAccept)
         );
     }
 

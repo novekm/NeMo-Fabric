@@ -28,6 +28,7 @@ pub(super) struct AdapterSupport {
     /// The descriptor's schema for the root extension keys of the config:
     /// its `extension_schemas.agent_config` entry.
     pub extension_schema: Option<ExtensionSchema>,
+    pub settings_schema: Option<ExtensionSchema>,
 }
 
 /// An adapter's schema for the root extension keys of the config, compiled
@@ -62,6 +63,18 @@ impl AdapterSupport {
     /// Whether planning takes a `skill` entry of `skills.directories` for this adapter.
     pub(super) fn takes_skill_entries(&self) -> bool {
         self.skill_entries.contains(&SkillDirectoryKind::Skill)
+    }
+
+    /// A package limit may target a harness setting only if the descriptor
+    /// explicitly declares it and accepts the resulting settings.
+    pub(super) fn accepts_setting(&self, key: &str, settings: &Map<String, Value>) -> Option<bool> {
+        let schema = self.settings_schema.as_ref()?;
+        schema.keys.iter().any(|name| name == key).then(|| {
+            schema
+                .validator
+                .as_ref()
+                .is_ok_and(|validator| validator.is_valid(&Value::Object(settings.clone())))
+        })
     }
 
     /// The root extension keys the descriptor names under `properties`.
@@ -164,6 +177,10 @@ pub(super) fn adapter_support(
         instruction_modes,
         skill_entries,
         extension_schema,
+        settings_schema: descriptor
+            .settings_schema
+            .as_ref()
+            .map(ExtensionSchema::new),
     })
 }
 
@@ -221,6 +238,7 @@ mod tests {
             instruction_modes: Vec::new(),
             skill_entries: Vec::new(),
             extension_schema: schema.as_object().map(ExtensionSchema::new),
+            settings_schema: None,
         }
     }
 

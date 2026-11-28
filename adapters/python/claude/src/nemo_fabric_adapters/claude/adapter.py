@@ -36,6 +36,7 @@ from claude_agent_sdk import CLINotFoundError
 from claude_agent_sdk import ConversationResetMessage
 from claude_agent_sdk import Message
 from claude_agent_sdk import ProcessError
+from claude_agent_sdk import TaskNotificationMessage
 from claude_agent_sdk import ResultMessage
 from claude_agent_sdk import HookMatcher
 from claude_agent_sdk._errors import MessageParseError
@@ -51,6 +52,10 @@ from nemo_fabric_adapter_contract.models import AgentRunStatus
 from nemo_fabric_adapter_contract.models import AgentUsage
 from nemo_fabric_adapter_contract.models import RuntimeContext
 from nemo_fabric_adapters.claude import package_hooks
+from nemo_fabric_adapters.claude.delegation import OTHER_DELEGATION_TOOLS
+from nemo_fabric_adapters.claude.delegation import SPAWN_TOOLS
+from nemo_fabric_adapters.claude.delegation import PackageDelegation
+from nemo_fabric_adapters.claude.delegation import deny
 from nemo_fabric_adapters.common import instructions as common_instructions
 from nemo_fabric_adapters.common import health as health_transport
 from nemo_fabric_adapters.common import lifecycle
@@ -916,7 +921,34 @@ _GUARDRAILS_TIMEOUT_SECONDS = 30.0
 _NONESSENTIAL_TRAFFIC = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
 
 
-def guardrails_hooks(config: AgentConfig) -> dict[str, list[HookMatcher]] | None:
+def _take_hook_bearer(config: AgentConfig, runtime: RuntimeContext) -> str | None:
+    """Consume this isolated adapter host's credential before it starts any subprocess."""
+    settings = _settings(config).get("nemo_guardrails") or {}
+    name = settings.get("api_key_env")
+    if not name:
+        return None
+    if name in INHERITED_ENV_NAMES or name == _selected_model_config(config).api_key_env:
+        raise AdapterConfigError("claude_invalid_configuration", "NeMo Guardrails needs a dedicated API key variable")
+    url = urlsplit(settings["url"])
+    if url.scheme != "https" and url.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        raise AdapterConfigError("claude_invalid_configuration", "Authenticated NeMo Guardrails requires HTTPS or loopback")
+    # The SDK checks the CLI version with the ambient environment and then
+    # launches the interactive CLI separately. Neither may inherit this key.
+    ambient = os.environ.pop(name, None)
+    token = runtime.environment.env.get(name) or ambient
+    if not token or any(character in token for character in "\r\n"):
+        raise AdapterConfigError("claude_invalid_configuration", f"{name} must contain a valid NeMo Guardrails bearer")
+    return token
+
+
+def _guardrails_request(endpoint: str, body: bytes, headers: dict[str, str], bearer: str | None):
+    request = urllib.request.Request(endpoint, body, headers)
+    if bearer:
+        request.add_unredirected_header("Authorization", f"Bearer {bearer}")
+    return request
+
+
+def guardrails_hooks(config: AgentConfig, bearer: str | None = None) -> dict[str, list[HookMatcher]] | None:
     """Ask a NeMo Guardrails hooks server about every tool call, with the run and the agent named.
 
     The ``nemo_guardrails`` setting names the server's ``url``; ``agent_name``
@@ -941,8 +973,11 @@ def guardrails_hooks(config: AgentConfig) -> dict[str, list[HookMatcher]] | None
     if run_id:
         headers[_GUARDRAILS_RUN_HEADER] = run_id
 
-    def post(body: bytes) -> dict[str, Any]:
-        request = urllib.request.Request(endpoint, body, headers)
+    members = _extension(config, _AGENTS_KEY)
+
+    def post(body: bytes, agent_name: str | None = None) -> dict[str, Any]:
+        identity = {**headers, _GUARDRAILS_AGENT_NAME_HEADER: agent_name} if agent_name else headers
+        request = _guardrails_request(endpoint, body, identity, bearer)
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read() or b"{}")
 
@@ -956,8 +991,13 @@ def guardrails_hooks(config: AgentConfig) -> dict[str, list[HookMatcher]] | None
             "hook_event_name": "PreToolUse",
             "tool_use_id": hook_input.get("tool_use_id") or tool_use_id or "",
         }
+        member = None
+        if hook_input.get("agent_id") and members:
+            member = hook_input.get("agent_type")
+            if not member or member not in members:
+                return deny("The calling subagent is missing from the loaded package")
         try:
-            answer = await asyncio.to_thread(post, json.dumps(body).encode())
+            answer = await asyncio.to_thread(post, json.dumps(body).encode(), member)
         except (OSError, ValueError) as error:
             return {
                 "hookSpecificOutput": {
@@ -969,7 +1009,7 @@ def guardrails_hooks(config: AgentConfig) -> dict[str, list[HookMatcher]] | None
                 }
             }
         if not isinstance(answer, dict):
-            return {}
+            return deny("NeMo Guardrails returned an invalid tool decision")
         # The SDK names `continue` as `continue_`, a word Python reserves.
         if "continue" in answer:
             answer["continue_"] = answer.pop("continue")
@@ -989,7 +1029,9 @@ def guardrails_hooks(config: AgentConfig) -> dict[str, list[HookMatcher]] | None
                 "decision": "block",
                 "reason": f"NeMo Guardrails at {endpoint} did not answer: {error}",
             }
-        return answer if isinstance(answer, dict) else {}
+        if not isinstance(answer, dict):
+            return {"decision": "block", "reason": "Invalid NeMo Guardrails decision"}
+        return answer
 
     return {
         "PreToolUse": [HookMatcher(hooks=[ask_guardrails])],
@@ -1003,7 +1045,7 @@ def guardrails_model_name(model: AgentModelConfig) -> str:
     return model.model if model.model.startswith(prefix) else prefix + model.model
 
 
-def guardrails_model_check(config: AgentConfig) -> Callable[[], str | None] | None:
+def guardrails_model_check(config: AgentConfig, bearer: str | None = None) -> Callable[[], str | None] | None:
     """Ask a NeMo Guardrails hooks server whether this run may call its model.
 
     With the ``nemo_guardrails`` setting, each invocation first posts the
@@ -1034,7 +1076,7 @@ def guardrails_model_check(config: AgentConfig) -> Callable[[], str | None] | No
         headers[_GUARDRAILS_RUN_HEADER] = run_id
 
     def check() -> str | None:
-        request = urllib.request.Request(endpoint, json.dumps(body).encode(), headers)
+        request = _guardrails_request(endpoint, json.dumps(body).encode(), headers, bearer)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 answer = json.loads(response.read() or b"{}")
@@ -1052,12 +1094,12 @@ _HOOKS_KEY = "nemo_fabric.hooks.v1"
 
 
 def _hooks(
-    config: AgentConfig, runtime_context: RuntimeContext, base_dir: str
+    config: AgentConfig, runtime_context: RuntimeContext, base_dir: str, bearer: str | None = None
 ) -> dict[str, list[HookMatcher]] | None:
     """Join the tools policy hook with the hooks an agent package declares."""
 
     hooks = tool_policy_hooks(config) or {}
-    for event, matchers in (guardrails_hooks(config) or {}).items():
+    for event, matchers in (guardrails_hooks(config, bearer) or {}).items():
         hooks.setdefault(event, []).extend(matchers)
     try:
         declared = package_hooks.package_hook_matchers(
@@ -1273,6 +1315,7 @@ def _package_agents(
             description=entry["description"],
             prompt=entry["instructions"],
             tools=tools,
+            disallowedTools=list(SPAWN_TOOLS + OTHER_DELEGATION_TOOLS) if entry.get("max_depth") == 0 else None,
             skills=skills or None,
             maxTurns=None if max_turns is None else int(max_turns),
         )
@@ -1285,6 +1328,7 @@ def build_options(
     base_dir: str,
     *,
     relay: ClaudeRelaySettings | None = None,
+    hook_bearer: str | None = None,
 ) -> ClaudeAgentOptions:
     settings = _settings(config)
     model = _selected_model_config(config)
@@ -1334,7 +1378,7 @@ def build_options(
     )
     package_plugins = _package_plugins(config, runtime_context, base_dir)
     agents, agent_plugins = _package_agents(config, runtime_context, base_dir)
-    hooks = _hooks(config, runtime_context, base_dir)
+    hooks = _hooks(config, runtime_context, base_dir, hook_bearer)
     plugins = _stage_skill_plugin(config, runtime_context, base_dir)
     has_skill_plugin = bool(plugins)
     if relay is not None and not relay.external_gateway:
@@ -1350,7 +1394,11 @@ def build_options(
     mcp = _stage_mcp_config(config, runtime_context, base_dir)
     if mcp is not None:
         environment.update(mcp.environment)
-    if _settings(config).get("nemo_guardrails"):
+    if guardrails := settings.get("nemo_guardrails"):
+        if name := guardrails.get("api_key_env"):
+            if not hook_bearer:
+                raise AdapterConfigError("claude_invalid_configuration", "Missing NeMo Guardrails bearer")
+            environment[name] = ""
         # Claude Code sends a prompt to the model on its own for work such as naming the session, apart from the
         # turn and before any hook. With NeMo Guardrails checking prompts, that traffic is off, so a prompt the
         # checks block reaches the model by no other way.
@@ -1817,6 +1865,8 @@ class ClaudeRuntime:
         self._health_lock = asyncio.Lock()
         self._health_task: asyncio.Task | None = None
         self._active_invoke_task: asyncio.Task | None = None
+        self._delegation: PackageDelegation | None = None
+        self._hook_bearer: str | None = None
 
     async def check(self, level: str) -> dict[str, Any]:
         """Observe the owned Claude CLI and its read-only MCP status interface."""
@@ -1976,6 +2026,7 @@ class ClaudeRuntime:
             base_dir = common_utils.base_dir(payload)
             model = _selected_model_config(agent_config)
             fabric_runtime_id = runtime_context.runtime_id
+            self._hook_bearer = _take_hook_bearer(agent_config, runtime_context)
             relay = prepare_claude_relay(
                 common_utils.agent_name(payload),
                 model,
@@ -1988,14 +2039,18 @@ class ClaudeRuntime:
                 runtime_context, base_dir, relay
             )
             options = build_options(
-                agent_config, runtime_context, base_dir, relay=relay
+                agent_config, runtime_context, base_dir, relay=relay, hook_bearer=self._hook_bearer
             )
             if isinstance(options.mcp_servers, Path):
                 self._mcp_config_path = options.mcp_servers
 
             options.stderr = diagnostics.capture
+            delegation = PackageDelegation(_extension(agent_config, _AGENTS_KEY), _settings(agent_config))
+            delegation.configure(options)
             client = ClaudeSDKClient(options)
+            delegation.client = client
             await client.connect()
+            self._delegation = delegation
         except ClaudeAdapterError as error:
             self._cleanup_failed_start()
             raise _as_lifecycle_error(error) from error
@@ -2030,7 +2085,7 @@ class ClaudeRuntime:
 
     async def _guardrails_model_refusal(self, agent_config: AgentConfig) -> str | None:
         """Why NeMo Guardrails refuses this invocation's model, or None when it may run."""
-        check = guardrails_model_check(agent_config)
+        check = guardrails_model_check(agent_config, self._hook_bearer)
         return None if check is None else await asyncio.to_thread(check)
 
     async def _invoke(
@@ -2141,6 +2196,8 @@ class ClaudeRuntime:
             async with deadline:
                 await client.query(prompt)
                 async for message in client.receive_response():
+                    if self._delegation and isinstance(message, TaskNotificationMessage):
+                        self._delegation.finish(message.task_id)
                     if getattr(message, "subtype", None) == "init":
                         data = getattr(message, "data", {})
                         if isinstance(data, dict) and isinstance(data.get("claude_code_version"), str):
@@ -2175,6 +2232,9 @@ class ClaudeRuntime:
                 )
             else:
                 output = self._normalize_invocation(messages, result)
+        if self._delegation is not None and self._delegation.failure:
+            self._unusable = True
+            return _failure("timeout", self._delegation.failure)
         return output
 
     def _normalize_invocation(
@@ -2236,6 +2296,10 @@ class ClaudeRuntime:
     async def stop(self) -> None:
         client = self._client
         self._client = None
+        self._hook_bearer = None
+        if self._delegation is not None:
+            await self._delegation.close()
+            self._delegation = None
         self._agent_config = None
         self._fabric_runtime_id = None
         self._claude_session_id = None
@@ -2271,6 +2335,7 @@ class ClaudeRuntime:
             raise _as_lifecycle_error(cleanup_error)
 
     def _cleanup_failed_start(self) -> None:
+        self._hook_bearer = None
         cleanup_error = _cleanup_relay(self._relay, self._gateway_process)
         self._relay = None
         self._gateway_process = None

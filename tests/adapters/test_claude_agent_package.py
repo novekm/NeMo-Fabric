@@ -1285,3 +1285,48 @@ def test_build_options_rejects_a_hooks_json_it_cannot_read(
     assert message in caught.value.message
     assert "hook 'tool-guard'" in caught.value.message
     assert str(tool_guard.resolve()) in caught.value.message
+
+@pytest.mark.asyncio
+async def test_only_started_delegations_take_slots_and_leaves_cannot_delegate():
+    policy = adapter.PackageDelegation(
+        {"reviewer": {"max_depth": 0}, "coder": {"max_depth": 0}},
+        {"max_subagent_depth": 1, "max_concurrent_subagents": 1},
+    )
+    call = {"tool_name": "Agent", "tool_input": {"subagent_type": "reviewer"}}
+    # A different policy may refuse one of these before Claude starts it.
+    assert await policy.check_spawn(call, "denied-by-cedar", {}) == {}
+    assert await policy.check_spawn(call, "actual", {}) == {}
+    await policy.started({"agent_id": "native-child-id", "agent_type": "reviewer"}, None, {})
+    denied = await policy.check_spawn(call, "overlap", {})
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+    leaf = {**call, "agent_id": "native-child-id", "agent_type": "reviewer"}
+    assert "depth" in (await policy.check_spawn(leaf, "nested", {}))["hookSpecificOutput"]["permissionDecisionReason"]
+    await policy.stopped({"agent_id": "native-child-id"}, None, {})
+    assert await policy.check_spawn(call, "retry", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_subagent_deadlines_stop_the_native_child_and_release_completed_timers():
+    from unittest.mock import AsyncMock
+
+    policy = adapter.PackageDelegation({"reviewer": {"timeout_seconds": 0.01}}, {})
+    policy.client = AsyncMock()
+    for agent_id in ("expired", "finished"):
+        await policy.started({"agent_id": agent_id, "agent_type": "reviewer"}, None, {})
+    await policy.stopped({"agent_id": "finished"}, None, {})
+    await asyncio.sleep(0.06)
+    await policy.close()
+    policy.client.stop_task.assert_awaited_once_with("expired")
+    assert not policy.timers and not policy.active
+
+
+@pytest.mark.asyncio
+async def test_failed_subagent_stop_disconnects_the_native_client():
+    from unittest.mock import AsyncMock
+
+    policy = adapter.PackageDelegation({}, {})
+    policy.client = AsyncMock()
+    policy.client.stop_task.side_effect = RuntimeError("native transport failed")
+    await policy.stop_child("native-child-id")
+    assert policy.failure
+    policy.client.disconnect.assert_awaited_once()

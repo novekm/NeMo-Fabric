@@ -248,6 +248,8 @@ def test_claude_descriptor_is_narrow_and_versioned():
                         "message from Claude Code. Omit to use the SDK default."
                     ),
                 },
+                "max_subagent_depth": {"type": "integer", "minimum": 0, "maximum": 1},
+                "max_concurrent_subagents": {"type": "integer", "minimum": 1, "maximum": 10000},
                 "permission_mode": {
                     "type": "string",
                     "enum": [
@@ -268,6 +270,7 @@ def test_claude_descriptor_is_narrow_and_versioned():
                             "pattern": "^https?://",
                             "description": "The NeMo Guardrails hooks server, such as http://127.0.0.1:8100.",
                         },
+                        "api_key_env": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Environment variable holding a dedicated bearer for authenticated Guardrails hook requests."},
                         "agent_name": {
                             "type": "string",
                             "minLength": 1,
@@ -340,6 +343,9 @@ def test_claude_descriptor_is_narrow_and_versioned():
                                 "description": {"type": "string", "minLength": 1},
                                 "instructions": {"type": "string", "minLength": 1},
                                 "max_turns": {"type": "integer", "minimum": 1},
+                                "max_depth": {"const": 0},
+                                "max_parallel": {"type": "integer", "minimum": 1},
+                                "timeout_seconds": {"type": "number", "exclusiveMinimum": 0},
                                 "tools": {
                                     "type": "array",
                                     "items": {"type": "string", "minLength": 1},
@@ -368,6 +374,7 @@ def test_claude_descriptor_is_narrow_and_versioned():
                                     "additionalProperties": False,
                                 },
                             },
+                            "dependentRequired": {"max_parallel": ["max_depth"]},
                             "required": ["description", "instructions"],
                             "additionalProperties": False,
                         },
@@ -3207,3 +3214,20 @@ def test_the_staged_relay_hook_plugin_carries_the_run_id_on_every_hook_command(t
     commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
     assert commands and all("--session-metadata" in c and "runtime-9-1" in c for c in commands)
     assert "session_id" not in json.dumps(hooks)
+
+async def test_a_hook_bearer_is_consumed_by_the_host_and_only_sent_to_guardrails(claude_payload, monkeypatch):
+    stub = _GuardrailsStub()
+    key = "TEST_ONLY_HOOK_KEY"
+    monkeypatch.setenv(key, "fixture-credential")
+    claude_payload["config"]["harness"]["settings"]["nemo_guardrails"] = {"url": stub.url, "api_key_env": key}
+    config, context = agent_config(claude_payload), runtime_context(claude_payload)
+    try:
+        token = adapter._take_hook_bearer(config, context)
+        assert key not in os.environ
+        options = adapter.build_options(config, context, claude_payload["base_dir"], hook_bearer=token)
+        assert options.env[key] == ""
+        assert token not in options.env.values()
+        await _guardrails_hook(options)({"tool_name": "Read", "tool_input": {}}, "tool-id", {})
+        assert stub.requests[0][1]["authorization"] == "Bearer fixture-credential"
+    finally:
+        stub.close()

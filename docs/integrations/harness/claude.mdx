@@ -332,9 +332,11 @@ An entry can also carry `tools`, `skills`, and `plugins`:
 - `skills.paths` lists skill folders. The adapter copies them into a plugin of the session and names them on that subagent, so no other called agent lists them.
 - `plugins.paths` lists plugin folders. The session loads each plugin, and the subagent names the skills the plugin holds.
 
-The entry's schema does not take a model, a timeout, a connector or a hook: a Claude subagent runs on the model of the run, and the load report says `not_mapped` for each of these that a called agent declares.
+A called agent's `timeout_seconds` starts when Claude reports its native subagent ID. At its deadline Fabric stops that task. A leaf declaring `max_depth: 0` cannot delegate. It may declare a positive `max_parallel` because it starts no children. Other nested depth declarations remain unsupported.
 
-Claude Code lets only the main agent start a subagent, so a called agent cannot call another. The adapter does not count or limit how many run at one time.
+At the team level, the package loader maps `limits.max_depth` (0 or 1) and `limits.max_parallel` (1 through 10000) to Claude's foreground delegation controls. The smaller of the package and caller limits applies. Claude Code limits concurrent subagents across the session. Fabric tracks the children that actually start and refuses background, resume, and team-management requests for a bounded package.
+
+A called agent uses the run's model. A per-member model, connector, or hook remains unmapped and appears in the load report.
 
 Claude starts a called agent with its `Agent` tool. When the configuration sets `tools.enabled`, list `Agent` there, or Claude cannot call any of them.
 
@@ -351,6 +353,7 @@ Set `nemo_guardrails` in the harness settings to have a NeMo Guardrails hooks se
 | Each tool call | A PreToolUse hook posts the call to `/v1/hooks/claude-code` with `x-nemo-run-id` (the runtime id), `x-nemo-agent-name` and `x-nemo-agent-digest`. The server's answer goes to Claude Code as it is: a deny blocks the call, and `continue: false` ends the run. |
 | Each prompt | A UserPromptSubmit hook posts the prompt to `/v1/hooks/claude-code` before the model sees it. The server's input rails decide it: a block drops the prompt, and Claude Code shows the reason. |
 | The model | Before each invocation the adapter posts the model it is about to run, as `<provider>::<model>`, to `/v1/hooks/model-call`. A deny refuses the invocation with `claude_model_refused`, and nothing runs. |
+| Authenticated hooks | Set `nemo_guardrails.api_key_env` to a dedicated per-run environment variable. The isolated adapter consumes that bearer before starting Claude and sends it only to its configured Guardrails service over HTTPS or loopback. A package member's native tool hook identifies its caller using Claude's subagent ID and type. |
 | No answer | A server that does not answer within `timeout_seconds` (30 by default) denies the call or refuses the model. |
 | The agent's name and digest | `start_agent_package` sets `agent_name` and `agent_digest` from the package. Set them yourself when you start a runtime without a package. |
 

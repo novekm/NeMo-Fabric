@@ -119,7 +119,7 @@ An agent package can declare plugins, hooks, and called agents. The loader write
 
 - `nemo_fabric.plugins.v1` holds `paths`, a list of plugin folders. Each folder must hold `.claude-plugin/plugin.json`. The adapter passes each one to Claude Code as a local plugin, after the plugins it stages itself, and approves the `Skill` tool for the skills a plugin carries. Claude Code loads everything the folder holds, including commands, agents, and hooks in Claude's own format that run with the environment of Claude Code, so review a plugin as code.
 - `nemo_fabric.hooks.v1` holds `entries`, a list of hook folders with the `format` of their `hooks.json`. The adapter runs the hooks format of the Agent Plugins 1.1.0 working draft. Each handler runs as a new process from a Claude Agent SDK hook callback, for the events `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop`. A handler that fails before a tool call denies the call. A handler's `allow` approves nothing: `permission_mode` and the `tools` policy decide.
-- `nemo_fabric.agents.v1` maps the name of a called agent to its `description`, `instructions`, and optional `max_turns`, `tools`, `skills.paths`, and `plugins.paths`. Each entry becomes one Claude subagent. The subagent runs on the model of the run.
+- `nemo_fabric.agents.v1` maps the name of a called agent to its `description`, `instructions`, and optional `max_turns`, `timeout_seconds`, leaf delegation limits, `tools`, `skills.paths`, and `plugins.paths`. Each entry becomes one Claude subagent. The subagent runs on the model of the run.
 
 A plugin folder without its manifest, a hook the adapter cannot run as written, and a called agent without instructions fail the start with `claude_invalid_configuration` and name the part. Refer to the [Claude adapter guide](../../../docs/integrations/harness/claude.mdx#run-an-agent-package) for how a handler is started, what it receives, and the limits.
 
@@ -127,6 +127,8 @@ Only Claude-specific controls belong in `harness.settings`:
 
 | Setting | Type | Required | Static default |
 | --- | --- | --- | --- |
+| `max_subagent_depth` | Integer 0 or 1 | No | Package limit when declared |
+| `max_concurrent_subagents` | Integer from 1 through 10000 | No | Package limit when declared |
 | `permission_mode` | One of `default`, `acceptEdits`, `bypassPermissions`, `plan`, `dontAsk`, or `auto` | No | No default |
 | `reasoning_effort` | One of `low`, `medium`, `high`, `xhigh`, or `max` | No | Harness default |
 | `max_budget_usd` | Number greater than `0` | No | No default |
