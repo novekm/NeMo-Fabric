@@ -376,7 +376,7 @@ for (const member of spec.members) {
     name: member.name,
     description: member.description,
     instructions: member.instructions,
-    ...(member.model ? { model: member.model } : {}),
+    ...((member.model ?? spec.lead.model) ? { model: member.model ?? spec.lead.model } : {}),
     builtinTools: member.builtinTools,
     skills: member.skills.length > 0 ? member.skills : false,
     mcpServers: member.mcpServers,
